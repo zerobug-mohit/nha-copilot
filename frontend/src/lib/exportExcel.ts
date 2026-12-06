@@ -1,4 +1,5 @@
 import { columnTotals, formatTotal } from "./totals";
+import { pretty } from "./chartEngine";
 
 // Brand palette (ARGB for ExcelJS, no leading #).
 const TEAL = "FF0F7C8B";
@@ -60,7 +61,7 @@ export async function exportToExcel(opts: {
   const header = ws.getRow(2);
   columns.forEach((c, i) => {
     const cell = header.getCell(i + 1);
-    cell.value = c;
+    cell.value = pretty(c);
     cell.font = { name: FONT, bold: true, color: { argb: "FFFFFFFF" } };
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: TEAL } };
     cell.alignment = { vertical: "middle" };

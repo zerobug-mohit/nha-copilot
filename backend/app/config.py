@@ -73,13 +73,26 @@ class Settings(BaseSettings):
     # Extra JSON merged into every request body, for server-specific options,
     # e.g. vLLM: {"chat_template_kwargs": {"enable_thinking": false}}
     llm_extra_body: str = ""
+    # Steps that may use the model's own thinking mode ("reasoning" models such as
+    # Gemma 4 with thinking on, Qwen3, DeepSeek-R1). Every step also reasons in a
+    # JSON field, so this is a bonus where the server supports it. Comma list of:
+    # reason, rescue, understand, plan, sql — or "" to turn it off.
+    llm_thinking_steps: str = "reason,rescue"
+    # Request fields that switch thinking on for those steps (merged into the body).
+    # vLLM / SGLang + Gemma 4 or Qwen3: {"chat_template_kwargs": {"enable_thinking": true}}
+    llm_thinking_body: str = '{"chat_template_kwargs": {"enable_thinking": true}}'
 
     # LangGraph chat pipeline (POST /chat/stream)
     # clarify_confirm — when to show the "did I understand correctly?" step:
     #   always (default) | when_clarified (only after clarifying questions) | never
     clarify_confirm: str = "always"
     clarify_max_rounds: int = 2  # rounds of clarifying questions before confirming
-    sql_max_attempts: int = 3  # SQL write -> check/run -> repair attempts
+    # Reasoning step: list the readings of the question; ask when they give different numbers.
+    clarify_reasoning: bool = True
+    # Questions that may be asked AFTER confirmation, when doubt appears while
+    # planning or when every query attempt failed (the tool asks instead of giving up).
+    clarify_late_max_rounds: int = 2
+    sql_max_attempts: int = 4  # SQL write -> check/run -> repair attempts
     # SQLite file holding paused/finished conversation state (relative to backend/).
     graph_checkpoint_db: str = "graph_state.sqlite"
     # Data profile (real values/date ranges read from BigQuery; see app/semantic/profile.py)

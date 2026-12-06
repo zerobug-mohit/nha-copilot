@@ -24,6 +24,9 @@ class GraphState(TypedDict, total=False):
 
     # ---- understanding & clarification ----
     resolved: dict[str, Any]  # geography/period from the semantic layer
+    failures: list[dict[str, Any]]  # this turn's rejected queries: [{sql, error}]
+    late_rounds: int  # questions asked AFTER confirmation (plan doubt, rescue)
+    clarify_stage: str  # "early" (before confirm → re-ground) | "late" (→ re-plan)
     intent: str  # data | chat | out_of_scope
     message: str
     examples: list[str]
@@ -44,6 +47,7 @@ class GraphState(TypedDict, total=False):
     error_kind: str | None  # repairable | fatal | rbac | empty
     empty_sql: str | None  # SQL that returned 0 rows (asked to re-check once)
     diagnosis: list[str]  # which WHERE conditions matched nothing (empty results)
+    empty_doubt: bool  # an empty answer where nothing passed a threshold (rescue checks the reading)
     caveats: list[str]  # data-coverage notes added to the answer (e.g. a lossy join)
 
     # ---- results ----
@@ -53,6 +57,9 @@ class GraphState(TypedDict, total=False):
 
 
 TURN_DEFAULTS: dict[str, Any] = {
+    "failures": [],
+    "late_rounds": 0,
+    "clarify_stage": "early",
     "resolved": {},
     "intent": "",
     "message": "",
@@ -72,6 +79,7 @@ TURN_DEFAULTS: dict[str, Any] = {
     "error_kind": None,
     "empty_sql": None,
     "diagnosis": [],
+    "empty_doubt": False,
     "caveats": [],
     "columns": [],
     "rows": [],

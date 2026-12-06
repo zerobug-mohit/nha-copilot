@@ -14,7 +14,7 @@ from app.graph import governance
 from app.nl_to_sql.client import LLMClient, extract_json, set_llm_client
 
 SQL_OK = ("SELECT state_code, SUM(counts) AS transactions "
-          "FROM `p.d.scan_and_share` GROUP BY state_code ORDER BY transactions DESC LIMIT 10")
+          "FROM `p.d.scan_and_share` GROUP BY state_code ORDER BY transactions DESC")
 
 INTERP = {"metric": "Scan & Share transactions", "geography": "All India (default)",
           "period": "Full data window (default)", "breakdown": "By state, top 10",
@@ -167,8 +167,10 @@ def test_dry_run_error_triggers_repair(env, monkeypatch):
     ev = run(resume={"confirmed": True})
     assert last(ev, "result")["action"] == "answer"
     sql_prompts = llm.prompts_for("sql")
-    assert len(sql_prompts) == 2
+    # The scripted model resends the same query: it is asked once more, at once, for a different one.
+    assert len(sql_prompts) == 3
     assert "Unrecognized name: date_created" in sql_prompts[1]
+    assert "ALREADY REJECTED, UNCHANGED" in sql_prompts[2]
 
 
 def test_repair_gives_up_after_max_attempts(env, monkeypatch):
@@ -179,7 +181,8 @@ def test_repair_gives_up_after_max_attempts(env, monkeypatch):
     run("Scan & Share by state")
     ev = run(resume={"confirmed": True})
     assert last(ev, "result")["action"] == "error"
-    assert len(llm.prompts_for("sql")) == get_settings().sql_max_attempts
+    # one call per attempt, plus one immediate re-ask for each verbatim resend
+    assert len(llm.prompts_for("sql")) == 2 * get_settings().sql_max_attempts - 1
 
 
 def test_write_statement_is_blocked_without_retry(env):
@@ -374,3 +377,113 @@ def test_question_naming_nothing_measurable_asks_which_measure(env):
     # A question that names a measure stays quiet.
     set_llm_client(ScriptedLLM({"understanding": [understanding()]}))
     assert last(run("ABHA created in Bihar", session_id="s2"), "clarify") is None
+
+
+# --------------------------------------------------------------------------- #
+# Doubt is asked — up front (reason), while planning, or after failed attempts
+# --------------------------------------------------------------------------- #
+SHARE_DOUBT = {"reasoning": "share of which total?", "readings": [{"reading": "a", "how_computed": "x"},
+                                                                  {"reading": "b", "how_computed": "y"}],
+               "doubts": [{"about": "base", "question": "A share of which total?",
+                           "options": ["All India in the same period", "The state's own total"]}],
+               "assumptions": ["Counts are Scan & Share transactions."]}
+
+
+def test_reasoning_doubt_is_asked_before_confirming(env):
+    llm = ScriptedLLM({"understanding": [understanding()], "reasoning": [SHARE_DOUBT, {"readings": [], "doubts": []}],
+                       "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    cl = last(run("which states have a low share of Scan & Share"), "clarify")
+    assert cl and cl["questions"][0]["question"] == "A share of which total?"
+    assert cl["questions"][0]["options"][0] == "All India in the same period"
+    conf = last(run(resume={"answers": [{"question": "A share of which total?",
+                                         "answer": "All India in the same period"}]}), "confirm")
+    assert conf  # the answer went back through understanding, then the confirm card
+    assert "All India in the same period" in llm.prompts_for("reasoning")[-1]  # second check sees the answer
+    assert last(run(resume={"confirmed": True}), "result")["action"] == "answer"
+
+
+def test_reasoning_doubt_already_answered_is_not_asked_again(env):
+    llm = ScriptedLLM({"understanding": [understanding()], "reasoning": [SHARE_DOUBT], "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    run("which states have a low share of Scan & Share")
+    ev = run(resume={"answers": [{"question": "A share of which total?", "answer": "All India in the same period"}]})
+    assert last(ev, "clarify") is None and last(ev, "confirm")
+
+
+def test_doubt_found_while_planning_is_asked_then_planned_again(env):
+    plan_doubt = dict(PLAN, doubt={"question": "Compare June with which month?", "options": ["May", "June last year"]})
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [plan_doubt, PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    run("growth of Scan & Share in June")
+    cl = last(run(resume={"confirmed": True}), "clarify")
+    assert cl and cl["questions"][0]["question"] == "Compare June with which month?"
+    res = last(run(resume={"answers": [{"question": "Compare June with which month?", "answer": "May"}]}), "result")
+    assert res["action"] == "answer"
+    assert "May" in llm.prompts_for("plan")[-1]  # re-planned with the answer
+
+
+def test_failed_attempts_ask_the_user_instead_of_giving_up(env, monkeypatch):
+    bq = FakeBQ(dry_errors=["bad"] * get_settings().sql_max_attempts)  # every first-round attempt fails
+    monkeypatch.setattr(nodes, "get_bigquery_client", lambda: bq)
+    rescue = {"reasoning": "the total is unclear", "unclear": True,
+              "question": "Should the share be of all India or of each state?", "options": ["All India", "Each state"]}
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL], "rescue": [rescue]})
+    set_llm_client(llm)
+    run("Scan & Share by state")
+    cl = last(run(resume={"confirmed": True}), "clarify")
+    assert cl and "all India" in cl["questions"][0]["question"]
+    res = last(run(resume={"answers": [{"question": cl["questions"][0]["question"], "answer": "All India"}]}), "result")
+    assert res["action"] == "answer"  # a fresh attempt budget after the answer
+
+
+def test_technical_failure_still_ends_honestly(env, monkeypatch):
+    bq = FakeBQ(dry_errors=["bad"] * 20)
+    monkeypatch.setattr(nodes, "get_bigquery_client", lambda: bq)
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL],
+                       "rescue": [{"reasoning": "technical", "unclear": False}]})
+    set_llm_client(llm)
+    run("Scan & Share by state")
+    assert last(run(resume={"confirmed": True}), "result")["action"] == "error"
+
+
+def test_auto_mode_never_pauses_for_doubt(env):
+    llm = ScriptedLLM({"understanding": [understanding()], "reasoning": [SHARE_DOUBT],
+                       "plan": [dict(PLAN, doubt={"question": "Which?", "options": ["a", "b"]})], "sql": [SQL]})
+    set_llm_client(llm)
+    res = builder.run_auto("which states have a low share of Scan & Share", role="analyst")
+    assert res["action"] == "answer"
+
+
+def _threshold_empty_env(monkeypatch):
+    from app.graph import sql_verify
+    bq = FakeBQ(results=[QueryResult(columns=["state_name", "share_pct"], rows=[], row_count=0)])
+    monkeypatch.setattr(nodes, "get_bigquery_client", lambda: bq)
+    monkeypatch.setattr(sql_verify, "diagnose_empty", lambda sql, bq: [
+        f"{sql_verify.THRESHOLD_EMPTY}: no value is below 20 — the computed values run from 21 to 100."])
+    return bq
+
+
+def test_empty_threshold_asks_which_reading(env, monkeypatch):
+    """Nothing passed '< 20%': that is a doubt about the reading, not an answer of 'none'."""
+    _threshold_empty_env(monkeypatch)
+    rescue = {"reasoning": "share of which total?", "unclear": True,
+              "question": "Should each state's share be of the all-India total for the period, or of its own total?",
+              "options": ["All-India total for the period", "Its own all-time total"]}
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL], "rescue": [rescue]})
+    set_llm_client(llm)
+    run("which states have less than 20% of total Scan & Share")
+    cl = last(run(resume={"confirmed": True}), "clarify")
+    assert cl and "share" in cl["questions"][0]["question"]
+    assert "NOTHING passed its threshold" in llm.prompts_for("rescue")[0]
+
+
+def test_empty_threshold_with_nothing_to_ask_answers_none(env, monkeypatch):
+    _threshold_empty_env(monkeypatch)
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL],
+                       "rescue": [{"reasoning": "the reading is clear", "unclear": False}]})
+    set_llm_client(llm)
+    run("which states have less than 20% of total Scan & Share")
+    res = last(run(resume={"confirmed": True}), "result")
+    assert res["action"] == "answer" and res["rows"] == []
+    assert "Nothing passes the threshold" in res["answer"] or "no value is below 20" in res["answer"]

@@ -132,3 +132,32 @@ def test_gemma4_thought_channel_is_stripped():
 def test_answer_only_in_reasoning_field_is_used(settings):
     srv = FakeServer([], reply="", reasoning='{"ok": true}')
     assert _client(srv).generate_json("sys", "q") == {"ok": True}
+
+
+def test_thinking_mode_only_for_thinking_steps(settings, monkeypatch):
+    from app.nl_to_sql.client import llm_step
+    monkeypatch.setattr(settings, "llm_thinking_steps", "reason", raising=False)
+    monkeypatch.setattr(settings, "llm_thinking_body",
+                        '{"chat_template_kwargs": {"enable_thinking": true}}', raising=False)
+    settings.llm_extra_body = '{"chat_template_kwargs": {"enable_thinking": false}, "top_k": 20}'
+    srv = FakeServer([])
+    c = _client(srv)
+    c.generate_json("sys", "q")
+    with llm_step("reason"):
+        c.generate_json("sys", "q")
+    with llm_step("plan"):
+        c.generate_json("sys", "q")
+    assert srv.calls[0]["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
+    assert srv.calls[1]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": True}, "top_k": 20}
+    assert srv.calls[2]["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
+
+
+def test_thinking_via_reasoning_effort(settings, monkeypatch):
+    from app.nl_to_sql.client import llm_step
+    monkeypatch.setattr(settings, "llm_thinking_steps", "reason", raising=False)
+    monkeypatch.setattr(settings, "llm_thinking_body", '{"reasoning_effort": "high"}', raising=False)
+    settings.llm_reasoning_effort = "none"
+    srv = FakeServer([])
+    with llm_step("reason"):
+        _client(srv).generate_json("sys", "q")
+    assert srv.calls[0]["reasoning_effort"] == "high"

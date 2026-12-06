@@ -29,11 +29,15 @@ checkable steps and gives each step only the governance it needs.
 ```
 resolve ─▶ ground ─▶ understand ─┬─ chat / out of scope ─────────────────▶ finish
                                  ├─ unsure ─▶ ask_clarify (PAUSE) ─▶ ground ─▶ understand
-                                 └─ clear ──▶ confirm (PAUSE) ─┬─ "not quite" ─▶ ground
-                                                               └─ "yes" ─▶ plan
-plan ─▶ write_sql ─▶ check_sql ─┬─ ok ─▶ run_query ─┬─ rows ─▶ analyze ─▶ finish
-            ▲                   │                   └─ no data (once) ─┐
-            └───── repair ──────┴─ error (≤ SQL_MAX_ATTEMPTS) ─────────┘
+                                 └─ reason ─┬─ readings differ ─▶ ask_clarify (PAUSE) ─▶ ground …
+                                            └─ clear ─▶ confirm (PAUSE) ─┬─ "not quite" ─▶ ground
+                                                                         └─ "yes" ─▶ plan
+plan ─┬─ doubt ─▶ ask_clarify (PAUSE, late) ─▶ plan
+      └─▶ write_sql ─▶ check_sql ─┬─ ok ─▶ run_query ─┬─ rows ─▶ analyze ─▶ finish
+              ▲                   │                   └─ no data (once) ─┐
+              └───── repair ──────┴─ error (≤ SQL_MAX_ATTEMPTS) ─────────┘
+          attempts exhausted ─▶ rescue ─┬─ something unclear ─▶ ask_clarify (PAUSE, late) ─▶ plan
+                                        └─ technical ─▶ finish (honest reason)
 ```
 
 The data comes first: `ground` runs **before** `understand`, so the
@@ -45,9 +49,11 @@ database, not on a guess the data later contradicts.
 | `resolve` | code | Place names → LGD codes, time phrases → date ranges |
 | `ground` | LLM + code | Links each restricting phrase to **real stored values** (see "Knowing the data" below); unverifiable phrases become evidence-based questions; runs before `understand` |
 | `understand` | LLM | Intent; interpretation (metric, where, period, breakdown, filters); only the ambiguities that change the answer; knows the caller's role |
-| `ask_clarify` | pause | Shows up to 3 questions with tappable options; the answers go back to `understand` (max `CLARIFY_MAX_ROUNDS`) |
+| `reason` | LLM (thinking) + code | Lists every materially different reading of the question across measure, scope, period, breakdown, comparison base, qualifiers and ranking; readings that give different numbers become a question; defaults become assumptions on the confirm card (`CLARIFY_REASONING`) |
+| `ask_clarify` | pause | Shows up to 3 questions with tappable options; early answers go back to `ground`/`understand` (max `CLARIFY_MAX_ROUNDS`), late ones (from `plan` or `rescue`) back to `plan` with a fresh attempt budget (max `CLARIFY_LATE_MAX_ROUNDS`) |
+| `rescue` | LLM (thinking) | Every attempt failed — or an empty answer stands because nothing passed a threshold ("share < 20%") — decides whether something in the request is unclear or has another reading (→ ask) or not (→ honest failure, or the "none" answer with the values' real range) |
 | `confirm` | pause | "Did I understand correctly?" — *Yes* continues; *Not quite* + a correction goes back to `understand` |
-| `plan` | LLM | Picks tables and writes 2–6 plain-language steps (shown to the user) |
+| `plan` | LLM | Picks tables and writes 2–6 plain-language steps (shown to the user); may raise a `doubt` that pauses for the user |
 | `write_sql` | LLM | One SELECT from the plan, with only the chosen tables' governance |
 | `check_sql` | code | ASCII → SELECT-only + PII → join lint → **data checks** (filter values exist, no invented period, no double counting, no filters the user didn't ask for, every grounded filter applied) → role access → BigQuery dry run |
 | `run_query` | code | Executes; on no data, tests each condition alone, re-checks once, then answers honestly ("no rows match X; data runs from … to …") |
@@ -69,11 +75,14 @@ violation returns the access message without running anything.
 | `state.py` | Graph state; `TURN_DEFAULTS` resets per-turn keys |
 | `grounding.py` | Phrase → real value mapping, verification, region expansion, code glossary, grain question, settled-question check |
 | `sql_verify.py` | Data-aware SQL checks: literals, invented periods, fan-out, join coverage, grounded-filter coverage, empty-result diagnosis |
+| `sql_fix.py` | Code repairs applied before the checks: lookup joins made one row per key (proven by a data probe), CTE aliases used as tables, LIMITs nobody asked for; and after a database error: a column missing from a CTE (proven on the CTE's own rows) |
+| `plain.py` | Plain language for users: rewrites table/column names and SQL fragments in every step, card and answer |
 | `../semantic/profile.py` | The data profile (real values, date ranges, row counts) built from BigQuery |
 
 `GOVERNANCE.md` is still the single source of truth; edit it as before. If you
 **add a table**, also add it to `TABLE_SECTIONS` and `TABLE_BLURBS` in
-`governance.py` and to `table_map` in `config.py`.
+`governance.py` and to `table_map` in `config.py`, and give it a plain name in
+`TABLE_PLAIN` in `plain.py` (otherwise users see a generated one).
 
 ## Knowing the data (grounding and verification)
 
@@ -115,7 +124,11 @@ no vague time word) is dropped. Questions from the data are always kept.
 Verified mappings go to plan/SQL as exact filters and appear on the confirm card
 under **Matched to data**, so the user can correct them.
 
-**3. Verification** (`check_sql` / `run_query`):
+**3. Verification** (`check_sql` / `run_query`). First, mechanical mistakes are
+repaired in code (`sql_fix.py`); then:
+- a period resolved in code (`time_resolver.py`, anchored to the data's end when
+  the user says "of data" or the data is stale) must be used with its exact
+  dates, never `CURRENT_DATE()`;
 - every string literal compared with a column must be stored in that column;
 - a date filter on a question that names no time is removed;
 - in an aggregate query, every joined table that isn't the measure source must
@@ -131,7 +144,14 @@ under **Matched to data**, so the user can correct them.
   only fetches columns the table already has (e.g. a facility name), and noted
   in the answer when it is needed;
 - no data → each condition is tested on its own, and the finding goes to the
-  repair step and, if it stands, to the user.
+  repair step and, if it stands, to the user;
+- after running, a share outside 0–100% (or exactly 100% for one place, asked
+  once) sends the query back for repair.
+
+Each repair attempt sees every rejected query of the turn and why; a repeated
+problem asks for a fresh query following `prompts.SQL_PATTERNS`. When all
+attempts (`SQL_MAX_ATTEMPTS`, default 4) fail, the user is told why in plain
+words.
 
 The reasons behind each rule, the failures that led to them and the eval
 results are in **[`intelligence-playbook.md`](intelligence-playbook.md)**.
@@ -151,7 +171,9 @@ The response is `text/event-stream`. Events arrive in this order:
 
 - `session`: `{session_id}`, always first.
 - `step`: `{id, label, status: running|done|error, detail?, items?}`. The same
-  `id` updates in place.
+  `id` updates in place. Ids are `<stage>` or `<stage>-<attempt>` (`sql-2`);
+  the UI uses the stage to show the steps still to come. Labels, details and
+  items are already in plain language (`plain.py`).
 - Then exactly one of:
   - `clarify` (`{message, questions[], interpretation}`) or `confirm`
     (`{interpretation, restatement}`): the turn paused for the user.
@@ -182,6 +204,10 @@ still understood in context.
 | `LLM_TEMPERATURE` / `LLM_MAX_TOKENS` / `LLM_TIMEOUT_SECONDS` | `0.1` / server default / `180` | Generation settings |
 | `CLARIFY_CONFIRM` | `always` | `always`, `when_clarified` (only after questions were asked), or `never` |
 | `CLARIFY_MAX_ROUNDS` | `2` | Rounds of clarifying questions before confirming |
+| `CLARIFY_REASONING` | `true` | The `reason` step: list the readings, ask when they give different numbers |
+| `CLARIFY_LATE_MAX_ROUNDS` | `2` | Questions allowed after confirmation (planning doubt, rescue after failed attempts) |
+| `LLM_THINKING_STEPS` | `reason,rescue` | Steps that switch on the model's own thinking mode |
+| `LLM_THINKING_BODY` | `{"chat_template_kwargs": {"enable_thinking": true}}` | Fields that switch thinking on (vLLM/SGLang + Gemma 4 / Qwen3); LM Studio: `{"reasoning_effort": "high"}` |
 | `SQL_MAX_ATTEMPTS` | `3` | Write → check/run → repair attempts |
 | `GRAPH_CHECKPOINT_DB` | `graph_state.sqlite` | Where paused/finished turns are stored |
 | `DATA_PROFILE_PATH` | `data_profile.json` | Cache of the data profile |
@@ -222,12 +248,15 @@ The pipeline was built and evaluated on Gemma 4 E4B, the smallest of the family
 | **Ollama** | `OPENAI_BASE_URL=http://<host>:11434/v1`, `OPENAI_MODEL=<tag, e.g. gemma4:26b>`. Set the context to at least 16k (`OLLAMA_CONTEXT_LENGTH=16384` or `num_ctx`); Ollama's default is smaller and the SQL prompts would be cut off. |
 | **LM Studio** | `OPENAI_BASE_URL=http://<host>:1234/v1`, load with `-c 16384`, `LLM_REASONING_EFFORT=none`. |
 
-- **Keep thinking off.** Gemma 4 thinks only when its system prompt starts with
-  a `<|think|>` token, which this tool never sends. If your server's template
-  turns thinking on anyway, switch it off there (e.g. via `LLM_EXTRA_BODY`
-  with the template option your server documents). Thought output does not
-  break parsing, but it makes each of the 4–6 model calls per question several
-  times slower.
+- **Thinking: off by default, on for the reasoning steps.** Most steps run
+  without thinking (it makes each call several times slower). The `reason` and
+  `rescue` steps — the ones that decide whether to ask the user — switch it on
+  per request with `LLM_THINKING_BODY` (vLLM/SGLang:
+  `{"chat_template_kwargs": {"enable_thinking": true}}`; LM Studio:
+  `{"reasoning_effort": "high"}`). Set `LLM_THINKING_STEPS=` (empty) to turn it
+  off everywhere. If your server's template turns thinking on for every call,
+  switch it off globally with `LLM_EXTRA_BODY`; the per-step body overrides it.
+  Thought output never breaks parsing.
 - **Leave `LLM_TEMPERATURE` at `0.1`.** Gemma's general-purpose sampling
   suggestion (1.0) is for open-ended chat; this tool needs repeatable JSON.
 - **System role:** Gemma 4 supports it natively. A Gemma 3 template that
@@ -249,6 +278,26 @@ The pipeline was built and evaluated on Gemma 4 E4B, the smallest of the family
    Postgres checkpointer (`langgraph-checkpoint-postgres`) in
    `builder.get_chat_graph()`.
 
+## Running it locally (small model)
+
+```bash
+# 1. Model server: LM Studio on port 1235 with Gemma 4 E4B, 16k context
+~/.lmstudio/bin/lms server start --port 1235
+~/.lmstudio/bin/lms load google/gemma-4-e4b --context-length 16384 -y
+curl -s http://localhost:1235/v1/models          # must list google/gemma-4-e4b
+# backend/.env: OPENAI_BASE_URL=http://localhost:1235/v1, OPENAI_MODEL=google/gemma-4-e4b,
+#               OPENAI_API_KEY=any-non-empty-string, LLM_REASONING_EFFORT=none
+#               (LM Studio ignores chat_template_kwargs)
+# 2. Backend and frontend
+cd backend && .venv/bin/uvicorn app.main:app --port 8000
+cd frontend && npm run dev                        # http://localhost:5173 (proxies SSE)
+```
+
+If every answer suddenly fails in 0–3 seconds with "Connection error", the
+model server has stopped (it happened once mid-eval): restart it and reload the
+model with the two `lms` commands above. Eval results from such a run are not
+real scores.
+
 ## Testing
 
 ```bash
@@ -263,3 +312,7 @@ cd backend && .venv/bin/python scripts/hard_eval.py            # or: hard_eval.p
 # Asks when it should, stays quiet when it should (each question 3 runs):
 cd backend && .venv/bin/python scripts/ambiguity_eval.py       # or: --runs 1, or an id filter
 ```
+
+Latest results on Gemma 4 E4B (local): accuracy **27/27**; ask recall
+**52/54**, relevance **52/52**, quiet rate **51/51** (37 questions × 3 runs).
+Full history and what each change fixed: `intelligence-playbook.md`, Principle 7.

@@ -139,9 +139,6 @@ export default function MessageBubble({
         <Avatar live={turn.status === "running"} />
         <div className="w-full max-w-[85%] rounded-lg rounded-tl-sm border border-line bg-surface px-4 py-3 shadow-soft">
           <ProgressPanel steps={turn.steps} active={turn.status === "running" || turn.status === "paused"} />
-          {turn.steps.length === 0 && turn.status === "running" && (
-            <div className="shimmer-text text-[12px] font-medium">Starting…</div>
-          )}
           <TurnPauses
             pauses={turn.pauses}
             onClarify={onClarify ? (a, sm) => onClarify(index, a, sm) : undefined}

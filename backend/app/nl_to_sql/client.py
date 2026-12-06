@@ -21,13 +21,36 @@ failing every request:
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
+from contextlib import contextmanager
 from abc import ABC, abstractmethod
 from typing import Any
 
 from app.config import get_settings
+
+# Which pipeline step is calling the model (set with `llm_step`). Steps listed in
+# LLM_THINKING_STEPS get the server's thinking mode (LLM_THINKING_BODY).
+_STEP: contextvars.ContextVar[str] = contextvars.ContextVar("llm_step", default="")
+
+
+@contextmanager
+def llm_step(name: str):
+    """Mark the model calls inside this block as belonging to pipeline step `name`."""
+    token = _STEP.set(name)
+    try:
+        yield
+    finally:
+        _STEP.reset(token)
+
+
+def _deep_merge(a: dict, b: dict) -> dict:
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = _deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +212,29 @@ class OpenAIClient(LLMClient):
         extra = self._extra_body()
         if extra:
             kwargs["extra_body"] = extra
+        think = self._thinking()
+        if think:
+            # reasoning_effort is a top-level field (OpenAI, LM Studio); the rest is server-specific.
+            if "reasoning_effort" in think:
+                effort = think.pop("reasoning_effort")
+                if "reasoning_effort" not in self._unsupported:
+                    kwargs["reasoning_effort"] = effort
+            if think and "extra_body" not in self._unsupported:
+                kwargs["extra_body"] = _deep_merge(kwargs.get("extra_body") or {}, think)
         return kwargs
+
+    def _thinking(self) -> dict | None:
+        """The thinking-mode fields for the current step, if it is a thinking step."""
+        step = _STEP.get()
+        steps = {x.strip() for x in (self.settings.llm_thinking_steps or "").split(",") if x.strip()}
+        if not step or step not in steps:
+            return None
+        try:
+            body = json.loads(self.settings.llm_thinking_body or "{}")
+        except json.JSONDecodeError:
+            logger.warning("LLM_THINKING_BODY is not valid JSON; ignored")
+            return None
+        return dict(body) if isinstance(body, dict) and body else None
 
     def _adapt(self, error_text: str, kwargs: dict[str, Any], mode: str) -> bool:
         """Learn from a rejected request. True if something was changed (retry)."""

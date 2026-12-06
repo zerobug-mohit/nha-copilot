@@ -321,7 +321,9 @@ _ANALYSIS_SYSTEM = (
     "MIRROR THE SCRIPT of the user's question: Devanagari characters in the "
     "question → write in Hindi Devanagari (do NOT romanize); Latin English → "
     "English; Latin Hindi/mixed (Hinglish) → Hinglish in Latin. Devanagari in → "
-    "Devanagari out; Latin in → Latin out."
+    "Devanagari out; Latin in → Latin out. Write for officials: never mention "
+    "table names, column names, codes or SQL — describe the data in everyday "
+    "words (e.g. 'ABHA IDs created', not 'overall_count')."
 )
 
 
@@ -402,6 +404,19 @@ def _sanitize_chart(
     return spec
 
 
+def _fmt_value(val) -> str:
+    """1234567 → '1,234,567'; 2.8810077 → '2.88'; anything else as text."""
+    if isinstance(val, bool) or val is None:
+        return str(val)
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return str(val)
+    if num.is_integer() and abs(num) < 1e15:
+        return f"{int(num):,}"
+    return f"{num:,.2f}" if abs(num) >= 1 else f"{num:.3g}"
+
+
 def _format_answer(template: str, columns: list[str], rows: list[dict]) -> str:
     """Produce a concise plain-language answer.
 
@@ -414,7 +429,14 @@ def _format_answer(template: str, columns: list[str], rows: list[dict]) -> str:
     if not rows:
         return template or "No matching records were found."
     if len(rows) == 1 and len(columns) == 1:
+        # Readable label and number: "Percentage of total: 2.88", never
+        # "percentage_of_total = 2.8810077932815625".
         val = rows[0][columns[0]]
-        base = template or f"{columns[0]}: {val}"
-        return base if str(val) in base else f"{base} ({columns[0]} = {val})"
+        from app.graph.plain import column_words
+
+        words = column_words(columns[0])
+        label = words[:1].upper() + words[1:]
+        shown = _fmt_value(val)
+        base = template or f"{label}: {shown}"
+        return base if (str(val) in base or shown in base) else f"{base} ({label}: {shown})"
     return template or f"{len(rows)} rows returned."
