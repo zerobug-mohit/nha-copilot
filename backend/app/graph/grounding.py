@@ -46,7 +46,9 @@ _MEASURE_RE = re.compile(r"abha|health id|scan|share|pay|transaction|record|link
 # The user's "geography" that means no filter (nationwide, or a breakdown dimension).
 _NO_PLACE_RE = re.compile(r"^\s*$|^\W*(all|whole|entire|pan)?[\s-]*india\b|\ball\b|national|country|every|each|"
                           r"\bany\b|none|"
-                          r"not specified|unspecified|n/?a\b|wise|\bby (state|district)|^(states?|districts?)$",
+                          r"not specified|unspecified|n/?a\b|wise|\bby (state|district)|^(states?|districts?)$|"
+                          # a default or a ranking is not a place: "Top 5 States (default)"
+                          r"\(default\)|\b(top|bottom|highest|lowest|ranked)\b|\b\d+\s+(states?|districts?)\b",
                           re.IGNORECASE)
 _STOP = set("""a an the of in on at to for by with from and or is are was were be been how many much
 what which who whom whose where when why show me give list tell total number count sum all any per
@@ -387,7 +389,22 @@ def _closest(mention: str, limit: int = 4) -> list[str]:
     return out[:limit]
 
 
+# Words naming a LEVEL or KIND of thing ("districts", "state-wise", "facilities"),
+# never a value to filter on: they say how to group or what to count.
+_LEVEL_WORDS = {"state", "states", "district", "districts", "region", "regions", "india", "country", "nation",
+                "national", "level", "levels", "wise", "area", "areas", "city", "cities", "block", "blocks",
+                "village", "villages", "facility", "facilities", "hospital", "hospitals", "place", "places",
+                "location", "locations", "zone", "zones", "ut", "uts", "union", "territory", "territories"}
+
+
+def _is_level_phrase(text: str) -> bool:
+    words = [w for w in re.split(r"[\s\-_/]+", P._norm(text)) if w]
+    return bool(words) and all(w in _LEVEL_WORDS for w in words)
+
+
 def _ask_unverified(text: str, ambiguities: list, notes: list) -> None:
+    if _is_level_phrase(text):
+        return  # "districts" = group by district, not a value that is missing
     close = _closest(text)
     if close:
         ambiguities.append({"question": f"I couldn't find “{text}” exactly in the data. Did you mean one of these?",
@@ -627,9 +644,11 @@ def ground(question: str, clar_text: str, resolved: dict, llm, interpretation: d
         if wording != "region":
             # Unless the user's words settle it, a place the model mapped to the
             # region still gets the question (the district reading exists in the data).
+            # A facility-name match on the same word ("names containing SOUTH")
+            # must not stand in for the place decision either.
             words = set(P._norm(u_text).split())
             filters = [f for f in filters
-                       if not (f["kind"] == "geography" and words & set(P._norm(f["mention"]).split()))]
+                       if not (f["kind"] in ("geography", "name") and words & set(P._norm(f["mention"]).split()))]
             if wording == "district":
                 places = [x for x in (_resolve_place(c) for u in uncertain for c in u["candidates"]) if x]
                 if places:
@@ -817,6 +836,21 @@ def _stems(phrase: str) -> list[str]:
     return out
 
 
+_QUALIFIER_Q_RE = re.compile(r"\b(high|higher|highest|low|lower|lowest|top|bottom|best|worst|good|poor|rate|"
+                             r"percent\w*|share|proportion|ratio|average|threshold|compared?|relative|per)\b|%",
+                             re.IGNORECASE)
+
+_BASE_GIVEN_RE = re.compile(r"(%|\bpercent(age)?|\bshare|\bproportion|\bfraction|\bpart)\s+of\s+"
+                            r"(the\s+)?(total|all|overall|\w+['’]s|\w+\s+(abha|scan|records?|facilit\w*|transactions?))",
+                            re.IGNORECASE)
+
+_PRODUCTS = {
+    "abha": r"\babha|health id", "scan_share": r"scan\s*(&|and)?\s*share", "scan_pay": r"scan\s*(&|and)?\s*pay|payment",
+    "records": r"record|link|prescription|report", "facilities": r"facilit|hospital|hfr",
+    "professionals": r"professional|doctor|nurse|pharmacist|hpr", "bridges": r"bridge|integrator|software",
+}
+
+
 def settled(amb: dict, text: str, grounding: dict | None, grain_from_data: bool) -> str | None:
     """Why a question the MODEL wants to ask is already settled (→ drop it), or None.
     Applied only to model-written questions; data-derived ones (duplicate place
@@ -830,6 +864,25 @@ def settled(amb: dict, text: str, grounding: dict | None, grain_from_data: bool)
       6. "broken down, or a single total?" on "how many" with no breakdown asked."""
     q = f"{amb.get('question', '')} " + " ".join(amb.get("options") or [])
     opts = amb.get("options") or []
+    # 8. a generic "which metric / measure?" when the question already names a product
+    #    ("Top 5 states by Scan & Share transactions" → "What metric for 'Top'?").
+    #    The product must be what the ranking is measured BY ("by / most / highest
+    #    Scan & Share"); in "top facilities" the facilities are what is ranked.
+    if (re.search(r"\b(which|what)\b[^?]{0,30}\b(metric|measure)\b", amb.get("question", ""), re.I)
+            and sum(bool(re.search(rf"\b(by|in terms of|most|highest|lowest|least|fewest|maximum|minimum)\b"
+                                   rf".{{0,25}}({pat})", text, re.I)) for pat in _PRODUCTS.values()) == 1):
+        return "the question names its measure"
+    # 9. "a share / percent of WHICH total?" when the question states it ("1% of Bihar's
+    #    ABHA IDs", "share of total ABHA IDs", "percent of all transactions").
+    if (amb.get("about") == "base" or re.search(r"\b(total|base|denominator|percentage|share)\b",
+                                                  amb.get("question", ""), re.I)) and _BASE_GIVEN_RE.search(text):
+        return "the question states what the share is of"
+    # 7. a "which measure?" question that offers only ONE product is not a choice
+    #    ("Which metric for 'ABHA IDs'? — the ABHA count / something else").
+    if amb.get("dimension") in ("metric", "measure") and MEASURABLE_RE.search(text):
+        offered = {name for name, pat in _PRODUCTS.items() if any(re.search(pat, o, re.I) for o in opts)}
+        if len(offered) <= 1:
+            return "the question names its measure and the options offer no other product"
     if _SHOW_HOW_MANY_RE.search(q) or (len(opts) >= 2 and all(_SHOW_OPTION_RE.search(o) for o in opts)):
         return "how many rows to show has a default"
     if _COUNT_RE.search(text) and _COUNT_OPT_RE.search(q) and _AMOUNT_OPT_RE.search(q):
@@ -845,7 +898,11 @@ def settled(amb: dict, text: str, grounding: dict | None, grain_from_data: bool)
     if _GRAIN_Q_RE.search(q):
         return ("replaced by the data's own rows-vs-entities question" if grain_from_data
                 else "the data has one row per counted entity")
-    if _COUNT_RE.search(text) or _MEASURE_RE.search(text):
+    # 3 applies to "what does <phrase> mean?" only — not to a question about a QUALIFIER,
+    # a base or a ranking that merely mentions the phrase ("high failures: count or rate?").
+    about_meaning = (amb.get("about") not in ("qualifier", "base", "ranking", "breakdown", "period")
+                     and not _QUALIFIER_Q_RE.search(q))
+    if about_meaning and (_COUNT_RE.search(text) or _MEASURE_RE.search(text)):
         ql = q.lower()
         for f in (grounding or {}).get("filters") or []:
             if f.get("kind") in ("value", "name") and any(st in ql for st in _stems(f["mention"])):

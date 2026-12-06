@@ -1,14 +1,24 @@
 """Assembles the LangGraph chat pipeline and exposes run helpers.
 
     resolve → ground (match words to real values) → understand
-       understand ─┬─ chat / out_of_scope ──────────────────────────────┐
-                   ├─ unsure → ask_clarify (PAUSE) → ground → understand │
-                   └─ clear → confirm (PAUSE) ─┬─ no → ground → understand
-                                               └─ yes → plan            │
-    plan → write_sql → check_sql ─┬─ ok → run_query ─┬─ rows → analyze ───┤
-                ▲                 │                  └─ 0 rows (once) ─┐  │
-                └──── repair ─────┴──── error (≤ sql_max_attempts) ────┘  │
-                                                                 finish ◀─┘
+       understand ─┬─ chat / out_of_scope ───────────────────────────────────┐
+                   ├─ unsure (model/data) → ask_clarify (PAUSE) → ground → … │
+                   └─ reason (list the readings; differ? → ask_clarify)      │
+                        └─ clear → confirm (PAUSE) ─┬─ no → ground → …       │
+                                                    └─ yes → plan            │
+    plan ─┬─ doubt while planning → ask_clarify (PAUSE, late) → plan          │
+          └─ write_sql → check_sql ─┬─ ok → run_query ─┬─ rows → analyze ────┤
+                 ▲                  │                  └─ 0 rows (once) ─┐   │
+                 └──── repair ──────┴──── error (≤ sql_max_attempts) ────┘   │
+             attempts exhausted → rescue ─┬─ something unclear → ask_clarify │
+                                          │   (PAUSE, late) → plan           │
+                                          └─ technical → finish ◀────────────┘
+    0 rows that stand because nothing passed a threshold ("share < 20") → rescue
+    too: another reading of the question (share of which total?) is asked about;
+    with nothing to ask, the honest "none" answer goes on to analyze.
+
+Doubt never ends in a guess or a silent failure: the tool asks — up front
+(reason), while planning, or after failed attempts (rescue).
 
 Interactive chat runs with a SQLite checkpointer so a paused turn (clarify /
 confirm) survives between HTTP requests and server restarts; thread id =
@@ -29,6 +39,7 @@ from langgraph.types import Command
 from app.config import get_settings
 from app.graph import nodes
 from app.graph.state import TURN_DEFAULTS, GraphState
+from app.graph.plain import plain_all, plain_result
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +50,8 @@ def build_graph() -> StateGraph:
     g.add_node("understand", nodes.understand)
     g.add_node("ground", nodes.ground)
     g.add_node("ask_clarify", nodes.ask_clarify)
+    g.add_node("reason", nodes.reason)
+    g.add_node("rescue", nodes.rescue)
     g.add_node("confirm", nodes.confirm)
     g.add_node("plan", nodes.plan)
     g.add_node("write_sql", nodes.write_sql)
@@ -51,21 +64,23 @@ def build_graph() -> StateGraph:
     g.add_edge("resolve", "ground")
     g.add_edge("ground", "understand")
     g.add_conditional_edges("understand", nodes.route_after_understand,
-                            ["finish", "ask_clarify", "confirm", "plan"])
-    g.add_edge("ask_clarify", "ground")
+                            ["finish", "ask_clarify", "reason", "confirm", "plan"])
+    g.add_conditional_edges("reason", nodes.route_after_reason, ["ask_clarify", "confirm", "plan"])
+    g.add_conditional_edges("ask_clarify", nodes.route_after_clarify, ["ground", "plan"])
     g.add_conditional_edges("confirm", nodes.route_after_confirm, ["plan", "ground"])
-    g.add_edge("plan", "write_sql")
+    g.add_conditional_edges("plan", nodes.route_after_plan, ["ask_clarify", "write_sql"])
+    g.add_conditional_edges("rescue", nodes.route_after_rescue, ["ask_clarify", "analyze", "finish"])
     g.add_conditional_edges("write_sql", lambda s: "finish" if s.get("error_kind") == "fatal" else "check_sql",
                             ["check_sql", "finish"])
-    g.add_conditional_edges("check_sql", nodes.route_after_check, ["run_query", "write_sql", "finish"])
-    g.add_conditional_edges("run_query", nodes.route_after_run, ["analyze", "write_sql", "finish"])
+    g.add_conditional_edges("check_sql", nodes.route_after_check, ["run_query", "write_sql", "rescue", "finish"])
+    g.add_conditional_edges("run_query", nodes.route_after_run, ["analyze", "write_sql", "rescue", "finish"])
     g.add_edge("analyze", "finish")
     g.add_edge("finish", END)
     return g
 
 
 # Each clarify/repair loop is a few super-steps; this bounds any runaway loop.
-RECURSION_LIMIT = 60
+RECURSION_LIMIT = 100
 
 
 @lru_cache
@@ -156,12 +171,12 @@ def stream_turn(*, username: str, role: str, session_id: str | None,
         if mode == "custom":
             yield "step", chunk
         elif mode == "updates" and "__interrupt__" in chunk:
-            payload = dict(chunk["__interrupt__"][0].value)
+            payload = plain_all(dict(chunk["__interrupt__"][0].value), frozenset({"type"}))
             paused = True
             yield payload.get("type", "clarify"), payload
     if not paused:
         result = graph.get_state(config).values.get("result") or {}
-        yield "result", result
+        yield "result", plain_result(result)
 
 
 def run_auto(question: str, role: str, today: str | None = None) -> dict:

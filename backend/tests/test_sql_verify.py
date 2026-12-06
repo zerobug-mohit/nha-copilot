@@ -233,3 +233,79 @@ def test_breakdown_nobody_asked_for_is_flagged():
                   "har rajya mein kitne ABHA bane?"):
         assert V.breakdown_check(grouped, asked) is None, asked
     assert V.breakdown_check(grouped, "how many ABHA in north east?", "Breakdown: by state") is None
+
+
+def test_list_questions_and_share_of_total_are_not_one_total():
+    grouped = f"SELECT state_code, SUM(overall_count) FROM {TI} GROUP BY state_code"
+    for asked in ("what states reported less than 20% of total abha ids created in last 6 months?",
+                  "what districts have under 1% of the total ABHA IDs?",
+                  "kaun se states mein 20% se kam ABHA bane?"):
+        assert V.breakdown_check(grouped, asked) is None, asked
+    assert V.breakdown_check(grouped, "what is the total number of ABHA IDs?")  # still one total
+
+
+class _RangeBQ:
+    def __init__(self, lo, hi):
+        self.lo, self.hi, self.ran = lo, hi, []
+
+    def run_select(self, sql):
+        from app.db.bigquery_client import QueryResult
+        self.ran.append(sql)
+        if "MIN(" in sql.upper():
+            return QueryResult(columns=["lo", "hi"], rows=[{"lo": self.lo, "hi": self.hi}], row_count=1)
+        return QueryResult(columns=["n"], rows=[{"n": 0}], row_count=1)
+
+
+def test_threshold_nothing_passes_reports_the_actual_range():
+    sql = (f"WITH s AS (SELECT state_code, 100.0 * SUM(overall_count) / SUM(SUM(overall_count)) OVER () AS pct "
+           f"FROM {TI} GROUP BY state_code) SELECT state_code, pct FROM s WHERE pct < 20")
+    why = V.diagnose_empty(sql, _RangeBQ(21.37, 100.0))
+    assert why and why[0].startswith(V.THRESHOLD_EMPTY)
+    assert "below 20" in why[0] and "21.37 to 100" in why[0]
+    assert V.threshold_empty(why)
+    assert not V.threshold_empty(["No rows match state_code = 99"])
+
+
+# --------------------------------------------------------------------------- #
+# period_match_check: the period decided in code must be the one the SQL uses
+# --------------------------------------------------------------------------- #
+_PERIOD = {"period": {"start": "2026-01-11", "end": "2026-07-11", "label": "last 6 months of data"}}
+
+
+def test_period_match_accepts_exact_dates():
+    from app.graph.sql_verify import period_match_check
+    ok = "SELECT SUM(x) FROM t WHERE DATE(d) >= '2026-01-11' AND DATE(d) < '2026-07-11'"
+    assert period_match_check(ok, "last 6 months of data", _PERIOD) is None
+    inclusive = "SELECT SUM(x) FROM t WHERE DATE(d) BETWEEN '2026-01-11' AND '2026-07-10'"
+    assert period_match_check(inclusive, "last 6 months of data", _PERIOD) is None
+
+
+def test_period_match_rejects_today_anchored_or_other_dates():
+    from app.graph.sql_verify import period_match_check
+    now = "SELECT SUM(x) FROM t WHERE DATE(d) >= DATE_SUB(CURRENT_DATE(), INTERVAL 6 MONTH)"
+    assert "CURRENT_DATE" in period_match_check(now, "last 6 months", _PERIOD)
+    wrong = "SELECT SUM(x) FROM t WHERE DATE(d) >= '2026-06-06'"
+    assert period_match_check(wrong, "last 6 months", _PERIOD).startswith("PERIOD MISMATCH")
+    # comparisons legitimately hold several ranges: left to the model
+    assert period_match_check(wrong, "growth vs last 6 months", _PERIOD) is None
+
+
+def test_result_check_catches_impossible_and_self_divided_shares():
+    from app.graph.sql_verify import result_check
+    bihar = {"geography": [{"name": "Bihar"}]}
+    q = "what percent of abha ids are from bihar"
+    assert "exactly 100%" in result_check(q, ["share_pct"], [{"share_pct": 100.0}], bihar, None)
+    assert result_check(q, ["share_pct"], [{"share_pct": 4.7}], bihar, None) is None
+    asked = [{"error": "IMPLAUSIBLE RESULT: a share of exactly 100% — ..."}]
+    assert result_check(q, ["share_pct"], [{"share_pct": 100.0}], bihar, None, asked) is None  # asked once only
+    assert "between 0 and 100" in result_check("share of ABHA by state", ["share_pct"],
+                                               [{"share_pct": 470.0}], None, None)
+    # growth can exceed 100% or be negative
+    assert result_check("percent growth of ABHA vs last month", ["growth_pct"], [{"growth_pct": -30}], None, None) is None
+
+
+def test_result_check_ignores_scan_and_share_totals():
+    from app.graph.sql_verify import result_check
+    assert result_check("Which 5 states have the highest share of Scan & Share transactions?",
+                        ["state_name", "total_shares"], [{"state_name": "Bihar", "total_shares": 9681795}],
+                        None, None) is None

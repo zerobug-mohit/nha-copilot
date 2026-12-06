@@ -57,8 +57,16 @@ export function makeLabeler(col: string, values: unknown[]): (v: unknown) => str
   return (v) => (v === OTHER ? OTHER : String(v ?? "—"));
 }
 
+const ACRONYMS: Record<string, string> = { abha: "ABHA", id: "ID", ids: "IDs", hfr: "HFR", hpr: "HPR", upi: "UPI", lgd: "LGD" };
+
+/** Column name → header people read: "bihar_abha_count" → "Bihar ABHA count". */
 export const pretty = (s: string) => {
-  const t = String(s).replace(/_/g, " ").trim();
+  const t = String(s)
+    .replace(/_/g, " ")
+    .replace(/\bpct\b/gi, "%")
+    .replace(/\b[a-z]+\b/gi, (w) => ACRONYMS[w.toLowerCase()] ?? w)
+    .replace(/\s+/g, " ")
+    .trim();
   return t.charAt(0).toUpperCase() + t.slice(1);
 };
 

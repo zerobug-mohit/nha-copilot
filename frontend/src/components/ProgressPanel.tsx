@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { StepEvent } from "../api";
+import { withUpcoming, type ShownStep } from "../lib/progress";
 
 /** Merge a step event into the list: same id updates in place, new id appends. */
 export function mergeStep(steps: StepEvent[], ev: StepEvent): StepEvent[] {
@@ -10,7 +11,9 @@ export function mergeStep(steps: StepEvent[], ev: StepEvent): StepEvent[] {
   return next;
 }
 
-function StatusIcon({ status }: { status: StepEvent["status"] }) {
+function StatusIcon({ status }: { status: ShownStep["status"] }) {
+  if (status === "pending")
+    return <span className="mt-0.5 inline-block h-3.5 w-3.5 shrink-0 rounded-full border-2 border-line" />;
   if (status === "running")
     return (
       <span className="mt-0.5 inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-brand/25 border-t-brand" />
@@ -44,11 +47,12 @@ export default function ProgressPanel({
 }) {
   const [open, setOpen] = useState(active);
   useEffect(() => setOpen(active), [active]);
-  if (!steps.length) return null;
+  const shown = withUpcoming(steps, active);
+  if (!shown.length) return null;
 
   const running = steps.find((s) => s.status === "running");
   const summary = active
-    ? running?.label ?? "Waiting for your input"
+    ? running?.label ?? (steps.length ? "Waiting for your input" : "Starting…")
     : `Worked through ${steps.length} step${steps.length === 1 ? "" : "s"}`;
 
   return (
@@ -69,11 +73,19 @@ export default function ProgressPanel({
       </button>
       {open && (
         <ol className="space-y-1.5 border-t border-line px-3 py-2.5">
-          {steps.map((s) => (
+          {shown.map((s) => (
             <li key={s.id} className="flex gap-2 text-[12.5px] animate-in">
               <StatusIcon status={s.status} />
               <div className="min-w-0">
-                <div className={s.status === "running" ? "font-medium text-ink" : "text-ink"}>{s.label}</div>
+                <div
+                  className={
+                    s.status === "running" ? "shimmer-text font-medium text-ink"
+                    : s.status === "pending" ? "text-ink-muted/70"
+                    : "text-ink"
+                  }
+                >
+                  {s.label}
+                </div>
                 {s.detail && <div className="text-[11.5px] text-ink-muted">{s.detail}</div>}
                 {s.items && s.items.length > 0 && (
                   <ol className="mt-1 list-decimal space-y-0.5 pl-4 text-[11.5px] text-ink-muted">

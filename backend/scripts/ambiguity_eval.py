@@ -66,6 +66,25 @@ SHOULD_ASK = [
      "expect": ["spa", "find", "mean", "ayurveda", "wellness", "type"], "why": "no such facility type"},
     {"id": "region-south", "q": "ABHA created in south",
      "expect": ["south", "region", "district", "state"], "why": "south India or Delhi's South district?"},
+    # ---- doubts only reasoning finds: vague qualifiers, missing bases, missing measures ----
+    {"id": "reason-low-abha", "q": "Which states have low ABHA creation?",
+     "expect": ["low", "below", "threshold", "average", "lowest", "bottom", "per", "population", "%", "share",
+                "less than"], "why": "what counts as low?"},
+    {"id": "reason-lagging-districts", "q": "Which districts are lagging in health record linking?",
+     "expect": ["lag", "below", "average", "threshold", "lowest", "bottom", "per", "%", "compared", "less than"],
+     "why": "lagging compared with what?"},
+    {"id": "reason-growth-base", "q": "How fast is Scan & Share growing?",
+     "expect": ["month", "week", "period", "compared", "previous", "year", "quarter", "since", "from"],
+     "why": "growth versus which period?"},
+    {"id": "reason-adoption-good", "q": "Is Scan & Pay adoption good in Kerala?",
+     "expect": ["compare", "average", "national", "states", "measure", "good", "benchmark", "target",
+                "transaction", "facilit", "payment", "rank"], "why": "good by which yardstick?"},
+    {"id": "reason-high-failures", "q": "Which states have high payment failures?",
+     "expect": ["rate", "percent", "%", "number", "count", "share", "proportion", "high", "threshold"],
+     "why": "failure count or failure rate?"},
+    {"id": "reason-compare-states", "q": "Compare Bihar and Uttar Pradesh",
+     "expect": ["scan", "abha", "record", "link", "metric", "measure", "transaction", "payment", "facilit"],
+     "why": "compare on what?"},
 ]
 
 SHOULD_STAY_QUIET = [
@@ -81,6 +100,12 @@ SHOULD_STAY_QUIET = [
     {"id": "prescriptions-ap", "q": "How many prescriptions were linked in Andhra Pradesh?"},
     {"id": "hinglish-bihar", "q": "Bihar mein kitne ABHA bane?"},
     {"id": "district-patna", "q": "How many ABHA were created in Patna district?"},
+    # ---- complex but clear: reasoning must NOT invent doubts ----
+    {"id": "clear-share-bihar", "q": "What percent of ABHA IDs created in the last six months of data are from Bihar?"},
+    {"id": "clear-top5-scan-share", "q": "Top 5 states by Scan & Share transactions"},
+    {"id": "clear-growth-may-june", "q": "By what percent did Scan & Share transactions change in June 2026 compared to May 2026?"},
+    {"id": "clear-districts-share", "q": "Which districts of Bihar have less than 1% of Bihar's ABHA IDs?"},
+    {"id": "clear-states-by-abha", "q": "ABHA IDs created by state in the last 3 months of data"},
 ]
 
 

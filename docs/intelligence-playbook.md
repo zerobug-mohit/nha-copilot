@@ -120,6 +120,88 @@ Questions about the *measure* ("top by what?", "usage of which product?",
 "compare on what?") and vague time ("recently") are left to the model — that is
 where its judgement is good.
 
+More rules, added with the reasoning step below (each from a real over-ask or
+a real wrongly-dropped question):
+9. "which metric?" when the question names what the ranking is measured BY
+   ("top 5 states **by Scan & Share** transactions"); not for "top facilities",
+   where facilities are what is ranked;
+10. "a share of which total?" when the question states it ("1% of **Bihar's
+    ABHA IDs**", "% of **total** ABHA IDs");
+11. a "which measure?" whose options offer only one product;
+12. rule 3 is only about what a phrase *means*: a question about a qualifier,
+    base or ranking that merely mentions a matched phrase is kept ("**high**
+    payment failures: count or rate?" was being dropped because "failures" was
+    matched to `payment_status`);
+13. level words ("districts", "state-wise", "facilities") are never asked about
+    as missing values; an interpretation that is a default or a ranking ("Top 5
+    States (default)") is never looked up as a place;
+14. a question in the wrong script (Hindi for an English question) is re-asked
+    once in the right language, never shown.
+
+## Principle 3b — Whenever in doubt, ask: a reasoning step and late questions
+
+The first version asked only at the start, and only about what the understand
+step happened to notice. Doubt that appeared later — while planning, or after
+every query attempt failed — had no way back to the user: the tool guessed or
+gave up. The fix is structural (LangGraph), not a prompt rule:
+
+**1. The `reason` node** (after understand, before confirm). The model writes
+its reasoning across seven dimensions — measure, scope, period, breakdown,
+**comparison base** ("% of what?", "growth vs when?"), **qualifiers** ("low",
+"lagging", "good", "high", "active", "performance") and ranking — then lists
+every materially different **reading** of the question. Readings that would give
+different numbers become a question (most likely option first); defaults
+become **assumptions** shown on the confirm card. The disagreement between
+readings is the signal, which works even for a small model: E4B found "low
+ABHA creation — what counts as low?", "lagging compared with what?", "growing
+versus which period?", "good adoption by which yardstick?", "high failures —
+count or rate?". Every doubt passes the same `settled()` vetting as other
+model questions, so answered or obvious things are not asked.
+
+**2. Late questions** (after confirmation). `plan` may return a `doubt` (a
+choice the confirmed request does not settle that changes the numbers); the
+pipeline pauses, asks, and plans again with the answer.
+
+**3. The `rescue` node.** When every SQL attempt fails, the model reasons over
+the rejected attempts: if the failure comes from something unclear or missing
+(which total, which level, a value not in the data), it asks the user and the
+pipeline plans again **with a fresh attempt budget**; only a purely technical
+failure ends in the honest "could not answer". Late questions have their own
+budget (`CLARIFY_LATE_MAX_ROUNDS`, default 2); in auto mode (Explorer, evals
+without pauses) doubts never pause.
+
+**3a. Doubt from the data itself.** An empty answer can be evidence that the
+question was read wrongly. "States below 20% of total ABHA IDs" once came back
+with no states: the model had divided each state's period count by **its own
+all-time total**, not by the all-India total for the period. Now, when nothing
+passes a threshold on a computed value, the diagnosis reports the range the
+value actually takes ("no value is below 20 — the computed values run from 21
+to 100"), the re-check prompt says to re-read what the share is OF, and if the
+empty answer still stands, `rescue` is asked whether another reading would
+change the result, and asks the user if so. A doubt raised by such evidence
+skips the "the question already says so" rules (the data has just contradicted
+the obvious reading); only the basic checks apply. With nothing to ask, the
+honest "none" answer, with the range, is shown.
+
+**4. Real thinking where the server has it.** Each reasoning step also reasons
+in a JSON field, so it works on any model. Steps listed in
+`LLM_THINKING_STEPS` (default `reason,rescue`) additionally switch on the
+model's own thinking with `LLM_THINKING_BODY` (default for vLLM/SGLang + Gemma
+4: `{"chat_template_kwargs": {"enable_thinking": true}}`; LM Studio:
+`{"reasoning_effort": "high"}`). On E4B, thinking doubled the step's time and
+did not change the eval; expect it to matter more on 26B.
+
+**5. Measure it.** The ambiguity eval gained `reason-*` should-ask cases (vague
+qualifiers, missing bases, missing measures) and `clear-*` should-stay-quiet
+cases (complex but fully specified: shares with a stated base, top N by a named
+measure, growth between named months).
+
+**Lesson from building it:** most failures were not the model's. Gemma found
+the right doubt; an old vetting rule dropped it, or an old step turned a data
+request into "chat" with a prose question (now: a message naming a place, a
+matched value or a data verb is always a data request). When asking fails, log
+the model's raw doubts and the reason each was dropped before blaming it.
+
 ## Principle 4 — Deterministic backstops for what small models forget
 
 Prompt rules are followed most of the time, not all of the time. Anything that
@@ -163,14 +245,116 @@ are expanded by the model (and shown on the confirm card).
 | **Join coverage**: a redundant join that drops rows is repaired; a needed lossy join gets a caveat | AIIMS: join to an incomplete registry kept 7% of facilities, though the name was already in the table |
 | No data → test each condition alone, report which one empties the result | "0" answers that were really bad filters |
 
+| **Period matches the decided one**: a period resolved in code must appear as exact start/end dates; `CURRENT_DATE()` is rejected | "last 6 minths of data" became 6 Jun – 6 Dec (counted back from today), a window holding one month of data |
+| **Result sanity** (`result_check`, after the query runs): a share outside 0–100% is impossible; a share of exactly 100% for one place means the total was filtered too — asked once, since some rates really are 100% | "percent of ABHA IDs from Bihar" returned 100 (Bihar ÷ Bihar) |
+
 An honest answer beats a confident wrong one: empty results say which
 condition matched nothing and the data's date range; lossy joins add a "Note:".
+When every attempt fails, the user is told **why** in plain words (from the tag
+of the last check, e.g. "attaching names would have counted some rows more than
+once") and what to try, instead of a generic "could not answer".
+
+## Principle 5b — Handle complex questions by class, not case by case
+
+"What states reported less than 20% of total ABHA IDs created in the last 6
+months of data?" failed in three ways at once: the period was counted from
+today, the model joined the one-row-per-district list (caught, then repeated
+after the fix instruction), and it cut the list to 15. None of the fixes below
+name this question; each closes a class of failure.
+
+1. **Decide in code whatever can be decided in code.** Periods are resolved by
+   `time_resolver.py` from the data's real date range: rolling windows ("last N
+   days/weeks/months/quarters/years", typo-tolerant, Hindi/Hinglish), calendar
+   periods, named months and ranges, FY/quarters. Relative periods count back
+   from **the end of the data** when the user says "of data" or when the data is
+   stale; the confirm card shows the exact dates and why. The model is given the
+   dates; it never computes them. A **period-match check** then rejects SQL
+   that does not use exactly those start and end dates (or uses
+   `CURRENT_DATE`), except for comparison questions that need two periods.
+2. **Repair mechanical mistakes in code** (`sql_fix.py`), before the checks. Each
+   fixer is generic (profile- and data-driven, never a table name), proven (a
+   data probe shows the rewrite cannot change the answer except by removing the
+   mistake) and silent on doubt (leave the SQL to the normal repair loop):
+   - a lookup joined on columns that don't identify one row → `SELECT DISTINCT`
+     subquery, **only if** every column used from it is determined by the join
+     keys (checked live) — the district list joined on `state_code` becomes one
+     row per state;
+   - a CTE alias used as a table inside a subquery → the CTE's own name;
+   - a `LIMIT` the user never asked for (no top/bottom/highest/rank…) → raised
+     to 500, so "which states…" lists every state;
+   - **driven by a database error**: "Name state_code not found inside dab"
+     (the outer query uses a column the CTE didn't select) → the column is added
+     to the CTE's SELECT and GROUP BY, **only if** a probe on the CTE's own rows
+     (its joins and WHERE) shows each group has one value of it. Probing the
+     whole table is not enough: district code 0 ("unknown") spans 11 states, but
+     inside a Bihar-only CTE the rule holds.
+   - the same duplicating lookup as the **FROM** table others join onto
+     (`FROM state_list JOIN per_state ON …`), not only as the joined table —
+     Gemma writes it both ways, and the FROM form went unrepaired three times
+     in a row;
+   - **driven by a database error**: "Analytic function not allowed in WHERE"
+     (`WHERE x / SUM(x) OVER () < 0.2`) → that condition moves to `QUALIFY`,
+     which runs after window functions (`WHERE TRUE` stays when BigQuery needs
+     it).
+   Do NOT auto-complete what needs intent (e.g. a WITH chain missing its final
+   SELECT): guessing could silently drop the threshold the user asked for.
+3. **Give the repair loop memory.** The SQL step sees every rejected query of
+   the turn with its reason; small models otherwise cycle back to attempt 1's
+   mistake. When the same problem tag repeats, it is told to write a new query
+   from scratch following a pattern. A query returned **verbatim** after being
+   rejected (Gemma did this three times in a row, ignoring the error) is caught
+   at once and re-asked in the same attempt. A `WITH` chain with no final
+   SELECT gets one focused follow-up asking only for the final SELECT — the
+   model's intent, never a guess by code. Attempts: 4.
+4. **Give the model proven shapes** (`prompts.SQL_PATTERNS`): value per state
+   with names, share of total (+ threshold), share of one place, districts
+   within a state, trend, change between periods, per population. Each pattern
+   aggregates first, attaches names from a DISTINCT map, and takes totals from a
+   window function — the shapes small models get wrong from scratch.
+5. **Check the result, not only the SQL**, where the answer has a known
+   range (shares). Identify percentage columns by name (pct, percent, ratio,
+   proportion) — never by "share": `total_shares` is a count of **Scan & Share**
+   transactions, and the first version of this check blocked a correct answer.
+   A heuristic check needs its own eval case for the look-alike.
+6. **Measure classes.** The hard eval has `complex-*` cases (thresholds on
+   shares, one place's share, top share, growth, districts within a state, a
+   full list over a data-relative period) and a `set` judge: the answer must
+   list exactly the reference items — a list cut short fails.
+7. **A check must know list wording.** The "no invented breakdown" check
+   treated "what states … % **of total**" as a request for one total ("total"
+   matched; only "which" counted as list wording) and sent the model off
+   course. "of (the) total" no longer counts as asking for a total, and "what
+   <plural>" / "kaun se" count as list questions.
+8. **Words that may be places get the place decision.** "south" matched a
+   facility name ("South 24 Parganas…"), and that name match silently replaced
+   the region-or-district question (asked 1 in 3). A name match on an uncertain
+   place word is now dropped so the question stands (5 of 5).
 
 ## Principle 6 — Show the interpretation
 
 The confirm card shows metric, place, period, breakdown, filters, **Matched to
 data** (each phrase → stored value) and **Not found**. A user catches a wrong
 mapping in one glance; this is the last line of defence and the cheapest one.
+
+### Speak the user's language, never the database's
+
+Officials see no table names, column names or SQL fragments, anywhere. The
+prompts ask for everyday words, but small models slip, and several messages are
+built in code from real identifiers (grounding labels, join caveats, the empty-
+result diagnosis). So one filter (`plain.py`) rewrites **every** user-facing
+string at two choke points: progress steps (`emit()`) and the stream output
+(clarify/confirm cards, the final answer). It builds its vocabulary from the
+live schema, so new tables and columns are covered automatically:
+`healthid_top_indicators` → "ABHA ID creation data", `facility_type = 'Pharmacy'`
+→ "facility type: Pharmacy", "(state_code = 10)" → dropped. Result headers are
+shown as words ("Bihar ABHA count") and single numbers are rounded (2.88, not
+2.8810077932815625). The SQL stays available, collapsed, under "View query".
+
+### Show progress as a pipeline
+
+While a turn runs, the progress panel shows the whole pipeline: done steps
+ticked, the current step spinning, upcoming steps greyed out. A wait feels
+shorter when the user can see where it is and what is left.
 
 ## Principle 7 — Measure both directions, repeatedly
 
@@ -181,7 +365,7 @@ run each question several times — a small model varies between runs.
 | Eval | What it measures | Command (from `backend/`) |
 |---|---|---|
 | `scripts/hard_eval.py` | Accuracy on hard questions (regions, codes, spellings, Hindi, double counting, partial names), scored against reference queries computed live | `.venv/bin/python scripts/hard_eval.py [id]` |
-| `scripts/ambiguity_eval.py` | **Ask recall** on 12 should-ask questions, **relevance** of what was asked, **quiet rate** on 12 clear questions; lists every unnecessary question | `.venv/bin/python scripts/ambiguity_eval.py [--runs 3] [id]` |
+| `scripts/ambiguity_eval.py` | **Ask recall** on 19 should-ask questions, **relevance** of what was asked, **quiet rate** on 18 clear questions; lists every unnecessary question | `.venv/bin/python scripts/ambiguity_eval.py [--runs 3] [id]` |
 
 Results on Gemma 4 E4B (a small local model), 9-table sample data:
 
@@ -193,6 +377,7 @@ Results on Gemma 4 E4B (a small local model), 9-table sample data:
 | + settled-question check, field repair, restriction coverage, word forms | 18/21 | 36/36 (100%), all relevant | 36/36 (100%) |
 | + interpretation check, measure check | 18/21 | 34/36 (94%) | 36/36 (100%) |
 | + model-server adaptation (client), governance regions, no widened filters, evidence add-back, missing-measure backstop, count settles the measure, no invented breakdown, code-decided region-vs-district | **21/21** | **36/36 (100%), all relevant** | **36/36 (100%)** |
+| + complex-question classes (code-decided periods, SQL fixers, repair memory, patterns, result check), reasoning step, late questions, rescue, empty-threshold doubt — eval grown to 27 accuracy cases and 37 ask/quiet questions | **27/27** | **52/54 (96%), all relevant** | **51/51 (100%)** |
 
 Each eval question runs 3 times; the last row had no miss in any run. Earlier
 rows' single misses (e.g. "usage in Bihar" quiet 1 time in 3) were the
@@ -257,7 +442,67 @@ Seen repeatedly with Gemma-class models; each has a guard above.
 7. Check SQL against the data (literals, periods, fan-out, joins, coverage) before running it.
 8. Answer empty or lossy results honestly.
 9. Show the interpretation and the data mappings before running.
-10. Keep two evals — accuracy and ask/stay-quiet — and run both on every change.
+10. Pass every user-facing string through one plain-language filter (no table
+    or column names); show progress as the whole pipeline.
+11. Resolve periods in code against the data's real date range; repair
+    mechanical SQL mistakes in code (proven by a data probe); give the repair
+    loop the full history of rejected queries; give the model query patterns;
+    check results that have a known range; explain failures honestly.
+12. Keep two evals — accuracy and ask/stay-quiet — and run both on every change.
+
+## Reusing this for a new dataset (e.g. PMJAY)
+
+Almost all of the intelligence is generic: it works from the data profile, the
+governance document and live data probes, never from table names. A new
+dataset needs its **knowledge** replaced, not its logic rewritten.
+
+**Replace (dataset knowledge):**
+
+| What | Where | Notes |
+|---|---|---|
+| Table list and BigQuery names | `backend/app/config.py` (`table_map`, `BQ_*_TABLE` settings), `.env` | Keys are used everywhere else; pick short, stable keys |
+| Code meanings, standard regions, domain rules, what each table counts | `backend/GOVERNANCE.md` | The most important file: the model reads it, and code parses its glossary (§11) |
+| Schemas | `backend/app/db/schema.py` (loaded live); `reference/` | Column descriptions come from here |
+| Data profile | `backend/data_profile.json` | Rebuilt automatically; never hand-edit |
+| Plain-language names for users | `backend/app/graph/plain.py` (`TABLE_PLAIN`, `COLUMN_PLAIN`, `_ACRONYMS`), `frontend/src/lib/chartEngine.ts` (`pretty`) | Optional polish: unknown columns already become words |
+| Products / measures that settle "which metric?" | `backend/app/graph/grounding.py` (`_PRODUCTS`) | e.g. claims, pre-auths, beneficiaries, hospitals for PMJAY |
+| Prompt wording that names the domain | `backend/app/graph/prompts.py` ("India's ABDM data", examples in `SQL_PATTERNS`), `governance.py` | Keep the patterns' *shapes*; change the example measures |
+| Geography | `backend/app/semantic/geography.py` + the state/district master table | Reusable as-is if the new data uses LGD codes |
+| Role access | `backend/app/sql_safety/rbac_filter.py` | Re-check which columns restrict by state/district |
+| Eval cases | `backend/scripts/hard_eval.py`, `backend/scripts/ambiguity_eval.py` | Rewrite the cases; keep the case **classes** below |
+
+**Keep as-is (generic logic):** the LangGraph flow (`builder.py`, `nodes.py`,
+`state.py`), grounding and the settled-question rules (`grounding.py`), SQL
+checks (`sql_verify.py`), SQL fixers (`sql_fix.py`), period resolution
+(`time_resolver.py`), the plain-language filter mechanism (`plain.py`),
+per-step thinking and model-server adaptation (`client.py`), the progress view
+(`progress.ts`, `ProgressPanel.tsx`), and the eval harnesses.
+
+**Order of work for a new build:**
+
+1. Point `table_map` at the new tables; load schemas; build the profile and read
+   it (date ranges, code columns, uniqueness of keys: the fan-out checks and
+   fixers rely on it).
+2. Write `GOVERNANCE.md`: what one row means in each table, which column is the
+   measure (`SUM(x)` vs `COUNT(*)` vs `COUNT(DISTINCT id)`), coded values,
+   joins that are safe, default period, regions.
+3. Write the evals **before** tuning: for each class below, 1–3 accuracy cases
+   with live reference queries, plus should-ask and should-stay-quiet
+   questions. Classes that mattered here and will matter for claims data:
+   regions and spellings, Hindi/Hinglish, coded values and synonyms,
+   double counting through a lookup join, partial names, date columns stored as
+   DATETIME, top-N by a named measure, share of total with a threshold, one
+   place's share, growth between periods, sub-units within a unit, a full list
+   over a data-relative period, vague qualifiers ("low", "lagging", "good"),
+   missing comparison bases, missing measure, out-of-scope.
+4. Run both evals on the target model (and on the small local one); fix by
+   **class**, re-run both, record the numbers in Principle 7's table.
+5. Domain checks to add for PMJAY-like data: amounts (claim vs approved vs paid
+   — a "which amount?" question), status flows (submitted → approved → paid:
+   "claims" may mean any of them), dates (admission vs discharge vs claim
+   date: a "which date?" question), packages/procedures as coded values.
+   These belong in `GOVERNANCE.md` and the grounding evidence rules, not in
+   prompts.
 
 ## Where it lives
 
@@ -266,8 +511,15 @@ Seen repeatedly with Gemma-class models; each has a guard above.
 | Data profile | `backend/app/semantic/profile.py` |
 | Grounding, evidence rules, grain question, settled-question check | `backend/app/graph/grounding.py` |
 | Model-server adaptation, JSON extraction | `backend/app/nl_to_sql/client.py` |
-| SQL data checks | `backend/app/graph/sql_verify.py` |
-| Steps, backstops, routing | `backend/app/graph/nodes.py` |
+| SQL data checks (literals, fan-out, coverage, invented breakdown, period match), result sanity, empty-result diagnosis (incl. threshold ranges) | `backend/app/graph/sql_verify.py` |
+| Code repairs for mechanical SQL mistakes | `backend/app/graph/sql_fix.py` |
+| Period resolution (data-anchored) | `backend/app/semantic/time_resolver.py` |
+| Query patterns for complex shapes | `backend/app/graph/prompts.py` (`SQL_PATTERNS`) |
+| Steps, backstops, routing; reason / rescue / late questions | `backend/app/graph/nodes.py`, `backend/app/graph/builder.py` |
+| Reasoning and rescue prompts | `backend/app/graph/prompts.py` (`reason_system`, `rescue_system`) |
+| Per-step thinking mode | `backend/app/nl_to_sql/client.py` (`llm_step`, `LLM_THINKING_*`) |
+| Plain language for users (no table/column names) | `backend/app/graph/plain.py`, `frontend/src/lib/chartEngine.ts` (`pretty`) |
+| Pipeline progress view | `frontend/src/lib/progress.ts`, `frontend/src/components/ProgressPanel.tsx` |
 | Place resolution (longest match, uncertain compass districts) | `backend/app/semantic/geography.py`, `backend/app/nl_to_sql/pipeline.py` |
 | Code glossary, standard regions and domain rules | `backend/GOVERNANCE.md` (§11) |
 | Evals | `backend/scripts/hard_eval.py`, `backend/scripts/ambiguity_eval.py` |

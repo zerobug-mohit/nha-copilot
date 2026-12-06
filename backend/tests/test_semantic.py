@@ -29,21 +29,57 @@ def test_detect_finds_state_in_sentence():
     assert any("gujarat" in n.lower() for n in names)
 
 
+BOUNDS = (date(2026, 1, 1), date(2026, 7, 10))  # the sample data's first and last day
+STALE = date(2026, 12, 6)  # today, well after the data ends
+
+
+def _r(text, today=STALE):
+    return get_time_resolver().resolve(text, today=today, bounds=BOUNDS)
+
+
+def test_rolling_window_of_data_anchors_to_the_end_of_the_data():
+    for q in ("last 6 months of data", "last 6 minths of data", "last six months", "पिछले 6 महीने",
+              "pichhle 6 mahine"):
+        tr = _r(q)
+        assert (tr.start, tr.end) == (date(2026, 1, 11), date(2026, 7, 11)), q
+        assert "10 Jul 2026" in tr.note
+
+
+def test_rolling_window_counts_back_from_today_when_data_is_current():
+    tr = _r("last 6 months", today=date(2026, 7, 6))
+    assert (tr.start, tr.end, tr.note) == (date(2026, 1, 6), date(2026, 7, 6), None)
+    tr = _r("last 6 months of data", today=date(2026, 7, 6))
+    assert tr.end == date(2026, 7, 11)  # "of data" always means the end of the data
+
+
+def test_calendar_periods_and_named_months():
+    assert (_r("last month").start, _r("last month").end) == (date(2026, 6, 1), date(2026, 7, 1))
+    assert (_r("past 30 days").start, _r("past 30 days").end) == (date(2026, 6, 11), date(2026, 7, 11))
+    assert (_r("Jan to Mar 2026").start, _r("Jan to Mar 2026").end) == (date(2026, 1, 1), date(2026, 4, 1))
+    assert (_r("since April").start, _r("since April").end) == (date(2026, 4, 1), date(2026, 7, 11))
+    assert _r("in March").start == date(2026, 3, 1)
+    assert _r("may I see facilities by state").status == "none"  # "may" the verb
+
+
+def test_partial_coverage_is_stated():
+    assert "Data starts on 1 Jan 2026" in _r("last year").note
+
+
 def test_quarter_range_and_window_flag():
-    tr = get_time_resolver().resolve("Q2 2023-24", today=date(2026, 7, 6))
+    tr = get_time_resolver().resolve("Q2 2023-24", today=date(2026, 7, 6), bounds=BOUNDS)
     assert tr.start == date(2023, 7, 1)
     assert tr.end == date(2023, 10, 1)
     assert tr.outside_data_window  # 2023 is before the ABDM data window
 
 
 def test_2026_year_in_window():
-    tr = get_time_resolver().resolve("in 2026", today=date(2026, 7, 6))
+    tr = get_time_resolver().resolve("in 2026", today=date(2026, 7, 6), bounds=BOUNDS)
     assert tr.start == date(2026, 1, 1)
     assert not tr.outside_data_window
 
 
 def test_last_month_resolves():
-    tr = get_time_resolver().resolve("last month", today=date(2026, 6, 15))
+    tr = get_time_resolver().resolve("last month", today=date(2026, 6, 15), bounds=BOUNDS)
     assert tr.status == "resolved"
     assert tr.start == date(2026, 5, 1)
     assert tr.end == date(2026, 6, 1)

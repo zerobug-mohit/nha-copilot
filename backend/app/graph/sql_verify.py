@@ -181,6 +181,75 @@ def period_check(sql: str, question: str, resolved: dict | None, clar_text: str 
     return None
 
 
+_COMPARE_RE = re.compile(r"\b(vs\.?|versus|compare[ds]?|comparison|than|growth|change|before|after|"
+                         r"month[- ]on[- ]month|year[- ]on[- ]year|mom|yoy|tulna)\b|तुलना", re.IGNORECASE)
+_NOW_RE = re.compile(r"\bCURRENT_(DATE|DATETIME|TIMESTAMP)\b|\bNOW\s*\(", re.IGNORECASE)
+
+
+def period_match_check(sql: str, text: str, resolved: dict | None) -> str | None:
+    """The period was decided in code (time_resolver); the query must use exactly it.
+
+    Requires the start date and the end date (exclusive, or the inclusive day
+    before it) as literals, and no CURRENT_DATE()-style "now", which would
+    re-anchor the period to today. Questions comparing periods are left to the
+    model (they legitimately hold several ranges)."""
+    period = (resolved or {}).get("period") or {}
+    start, end = period.get("start"), period.get("end")
+    if not start or not end or period.get("outside_data_window") or _COMPARE_RE.search(text or ""):
+        return None
+    import datetime as _d
+
+    last = (_d.date.fromisoformat(end) - _d.timedelta(days=1)).isoformat()
+    has_now = bool(_NOW_RE.search(sql))
+    if not has_now and start in sql and (end in sql or last in sql):
+        return None
+    return (f"PERIOD MISMATCH: the period is already decided — {period.get('label')}: from {start} "
+            f"(inclusive) to {end} (exclusive). Filter the date column with exactly "
+            f"DATE(<date column>) >= '{start}' AND DATE(<date column>) < '{end}'"
+            + (" and remove CURRENT_DATE()/CURRENT_TIMESTAMP() — the period must not depend on today"
+               if has_now else "") + ". Do not compute the dates yourself.")
+
+
+_SHARE_Q_RE = re.compile(r"\b(percent|percentage|share|proportion|fraction|contribut\w*|hissa|pratishat)\b|%|"
+                         r"प्रतिशत|हिस्सा", re.IGNORECASE)
+# Only columns NAMED like a percentage: "share" alone also names the Scan & Share
+# product (total_shares = transactions), so it never marks a percentage column.
+_SHARE_COL_RE = re.compile(r"pct|percent|proportion|ratio|fraction|share_of|of_total", re.IGNORECASE)
+_PRODUCT_RE = re.compile(r"scan\s*(?:&|and|n)?\s*share", re.IGNORECASE)
+_CHANGE_COL_RE = re.compile(r"growth|change|increase|decrease|diff|delta", re.IGNORECASE)
+
+
+def result_check(question: str, columns: list[str], rows: list[dict], resolved: dict | None,
+                 grounding: dict | None, failures: list[dict] | None = None) -> str | None:
+    """Sanity of the RESULT for share questions (the SQL ran; is the number possible?).
+
+    * a share below 0% or above 100% is impossible (growth / change columns excepted);
+    * a share of exactly 100% for one place or filtered group usually means the
+      total was filtered too (Bihar / Bihar). Asked once per question: a second
+      100% is accepted, since some rates really are 100%."""
+    q = _PRODUCT_RE.sub(" ", question or "")
+    if not rows or not _SHARE_Q_RE.search(q) or _COMPARE_RE.search(q):
+        return None
+    cols = [c for c in columns if _SHARE_COL_RE.search(c) and not _CHANGE_COL_RE.search(c)]
+    vals = [(c, float(r[c])) for r in rows for c in cols
+            if isinstance(r.get(c), (int, float)) and not isinstance(r.get(c), bool)]
+    bad = [(c, v) for c, v in vals if v < -1e-9 or v > 100.0001]
+    if bad:
+        c, v = bad[0]
+        return (f"IMPLAUSIBLE RESULT: {c} = {v:g}, but a share must lie between 0 and 100. Check the numerator "
+                "(the part) and the denominator (the whole), and multiply by 100.0 exactly once.")
+    part = bool((resolved or {}).get("geography") or (grounding or {}).get("filters"))
+    asked_before = any(str(f.get("error", "")).startswith("IMPLAUSIBLE RESULT: a share of exactly 100%")
+                       for f in failures or [])
+    if part and not asked_before and len(rows) == 1 and vals and all(abs(v - 100) < 1e-6 for _, v in vals):
+        return ("IMPLAUSIBLE RESULT: a share of exactly 100% — the numerator and the denominator count the same "
+                "rows. For the share of a place or group in a total, filter ONLY the numerator: the denominator "
+                "is the WHOLE (all states / all rows in the period). Use pattern C: "
+                "100.0 * SUM(IF(<condition>, <measure>, 0)) / NULLIF(SUM(<measure>), 0) with no place filter in "
+                "WHERE.")
+    return None
+
+
 def _inflatable_aggs(stmt) -> list:
     """Aggregates that duplicated rows would change (COUNT(DISTINCT …), MIN, MAX are immune)."""
     out = []
@@ -257,6 +326,10 @@ def diagnose_empty(sql: str, bq, max_checks: int = 6) -> list[str]:
         res = bq.run_select(probe.sql(dialect="bigquery"))
         if not res.ok or not res.rows or int(list(res.rows[0].values())[0] or 0) > 0:
             continue
+        rng = _threshold_range(stmt, cond, conds, bq)
+        if rng:
+            out.append(rng)
+            continue
         line = f"No rows match {cond.sql(dialect='bigquery')}"
         for col in cond.find_all(exp.Column):
             key = _column_table(col, aliases, tables)
@@ -266,6 +339,45 @@ def diagnose_empty(sql: str, bq, max_checks: int = 6) -> list[str]:
                 break
         out.append(line)
     return out
+
+
+THRESHOLD_EMPTY = "Nothing passes the threshold"
+
+
+def _threshold_range(stmt, cond, conds, bq) -> str | None:
+    """`<computed value> < 20` matched nothing: report the range the value actually
+    takes (on rows passing the other conditions). A threshold nothing passes usually
+    means the value is computed on the wrong base, not that the answer is 'none'."""
+    if not isinstance(cond, (exp.LT, exp.LTE, exp.GT, exp.GTE)):
+        return None
+    left, right = cond.left, cond.right
+    if isinstance(left, exp.Literal) and not isinstance(right, exp.Literal):
+        left, right = right, left
+    if isinstance(left, exp.Literal) or not isinstance(right, exp.Literal) or right.is_string:
+        return None
+    probe = stmt.copy()
+    for arg in ("group", "order", "limit", "having", "qualify"):
+        probe.set(arg, None)
+    others = [c.copy() for c in conds if c is not cond]
+    probe = probe.select(exp.Min(this=left.copy()).as_("lo"), exp.Max(this=left.copy()).as_("hi"),
+                         append=False)
+    probe.set("where", exp.Where(this=exp.and_(*others)) if others else None)
+    res = bq.run_select(probe.sql(dialect="bigquery"))
+    if not res.ok or not res.rows:
+        return None
+    lo, hi = res.rows[0].get("lo"), res.rows[0].get("hi")
+    if lo is None or hi is None:
+        return None
+    fmt = lambda v: f"{v:,.2f}".rstrip("0").rstrip(".") if isinstance(v, float) else f"{v:,}"  # noqa: E731
+    op = {exp.LT: "below", exp.LTE: "at or below", exp.GT: "above", exp.GTE: "at or above"}[type(cond)]
+    if left is not cond.left:  # literal was on the left: flip the direction
+        op = {"below": "above", "at or below": "at or above", "above": "below", "at or above": "at or below"}[op]
+    return (f"{THRESHOLD_EMPTY}: no value is {op} {right.this} — the computed values run from "
+            f"{fmt(lo)} to {fmt(hi)}.")
+
+
+def threshold_empty(diagnosis: list[str] | None) -> bool:
+    return any(str(d).startswith(THRESHOLD_EMPTY) for d in diagnosis or [])
 
 
 # --------------------------------------------------------------------------- #
@@ -499,12 +611,14 @@ def measure_check(sql: str) -> str | None:
     return None
 
 
-_COUNT_Q_RE = re.compile(r"\bhow many\b|\bhow much\b|\bnumber of\b|\btotal\b|\bcount\b|kitne|kitni|kitna|"
+_COUNT_Q_RE = re.compile(r"\bhow many\b|\bhow much\b|\bnumber of\b|(?<!of )(?<!of the )\btotal\b|\bcount\b|"
+                         r"kitne|kitni|kitna|"
                          r"कितने|कितनी|कितना|कुल|संख्या", re.I)
 _BREAKDOWN_Q_RE = re.compile(
     r"\bby\b|\bper\b|\beach\b|\bevery\b|-?wise\b|\bwhich\b|\btop\b|\bmost\b|\bleast\b|\bhighest\b|\blowest\b|"
     r"\bbest\b|\bworst\b|\brank|break ?down|\bsplit\b|distribution|\bacross\b|compar|\bvs\.?\b|versus|trend|"
     r"over time|daily|weekly|monthly|quarterly|yearly|annually|\blist\b|\beach\b|\bhar\b|pratyek|alag|"
+    r"\bwhat\s+(?!is\b|was\b|does\b|has\b)\w{2,}s\b|\bkaun\s*se\b|\bkin\b|कौन से|किन|"
     r"हर|प्रति|प्रत्येक|अलग|वार", re.I)
 
 

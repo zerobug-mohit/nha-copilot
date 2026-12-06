@@ -1,4 +1,5 @@
 import { exportToExcel } from "../lib/exportExcel";
+import { pretty } from "../lib/chartEngine";
 import { columnTotals, formatTotal, fmtNum } from "../lib/totals";
 
 export default function ResultTable({
@@ -36,7 +37,7 @@ export default function ResultTable({
                 key={c}
                 className="whitespace-nowrap border-b border-line px-3 py-2 text-left font-semibold text-ink-muted"
               >
-                {c}
+                {pretty(c)}
               </th>
             ))}
           </tr>

@@ -35,11 +35,26 @@ S = get_settings()
 T = S.table_ref
 NE = "(11,12,13,14,15,16,17,18)"  # North Eastern Council states
 
+
+def _period(text):
+    """A relative period exactly as the tool resolves it (anchored to the data's end when stale)."""
+    from app.semantic.time_resolver import get_time_resolver
+
+    r = get_time_resolver().resolve(text)
+    return f"DATE(created_date) >= '{r.start}' AND DATE(created_date) < '{r.end}'"
+
+
+P6, P3 = _period("last 6 months of data"), _period("last 3 months of data")
+STATE_NAMES = f"(SELECT DISTINCT state_code, state_name FROM {T('state_district_master')})"
+DIST_NAMES = f"(SELECT DISTINCT state_code, district_code, district_name FROM {T('state_district_master')})"
+
 # kind: "value"   -> a numeric cell in the result must equal the reference scalar
 #       "top"     -> the result's top label must equal the reference top label
 #       "clarify" -> the tool must ask a clarifying question (no SQL)
 #       "scope"   -> the tool must answer out_of_scope
 #       "clarify_or_value" -> asking is fine; if it answers, the value must match one of the refs
+#       "set"     -> the result's labels must be exactly the reference query's labels (all of
+#                    them: a list cut short by a LIMIT fails)
 CASES = [
     {"id": "region-northeast", "q": "how many abha ids are made in north east?", "kind": "value",
      "ref": f"SELECT SUM(overall_count) FROM {T('top_indicators')} WHERE state_code IN {NE}"},
@@ -90,6 +105,35 @@ CASES = [
             "ORDER BY COUNT(*) DESC LIMIT 1"},
     {"id": "clarify-top-facilities", "q": "Show me the top facilities", "kind": "clarify"},
     {"id": "scope-budget", "q": "What is the PM-JAY budget for next year?", "kind": "scope"},
+    # ---- complex shapes: shares, thresholds, growth, sub-totals, data-relative periods ----
+    {"id": "complex-share-threshold",
+     "q": "what states reported less than 20% of total abha ids created in last 6 minths of data?", "kind": "set",
+     "ref": f"WITH per AS (SELECT state_code, SUM(overall_count) AS v FROM {T('top_indicators')} WHERE {P6} "
+            f"GROUP BY state_code) SELECT n.state_name FROM per JOIN {STATE_NAMES} n USING (state_code) "
+            "WHERE 100 * per.v / (SELECT SUM(v) FROM per) < 20"},
+    {"id": "complex-share-one-place", "q": "what percent of abha ids are from bihar in the last six months of data",
+     "kind": "value",
+     "ref": f"SELECT 100 * SUM(IF(state_code = 10, overall_count, 0)) / SUM(overall_count) "
+            f"FROM {T('top_indicators')} WHERE {P6}"},
+    {"id": "complex-top-share", "q": "Which 5 states have the highest share of Scan & Share transactions?",
+     "kind": "top",
+     "ref": f"SELECT n.state_name FROM (SELECT state_code, SUM(counts) AS v FROM {T('scan_share')} "
+            f"GROUP BY state_code) p JOIN {STATE_NAMES} n USING (state_code) ORDER BY p.v DESC LIMIT 1"},
+    {"id": "complex-growth-months",
+     "q": "By what percent did Scan & Share transactions change in June 2026 compared to May 2026?", "kind": "value",
+     "ref": f"SELECT 100 * (j - m) / m FROM (SELECT "
+            f"SUM(IF(DATE(date_created) >= '2026-06-01' AND DATE(date_created) < '2026-07-01', counts, 0)) AS j, "
+            f"SUM(IF(DATE(date_created) >= '2026-05-01' AND DATE(date_created) < '2026-06-01', counts, 0)) AS m "
+            f"FROM {T('scan_share')})"},
+    {"id": "complex-districts-share", "q": "Which districts of Bihar have less than 1% of Bihar's ABHA IDs?",
+     "kind": "set",
+     "ref": f"WITH per AS (SELECT state_code, district_code, SUM(overall_count) AS v FROM {T('top_indicators')} "
+            f"WHERE state_code = 10 GROUP BY 1, 2) SELECT n.district_name FROM per JOIN {DIST_NAMES} n "
+            "USING (state_code, district_code) WHERE 100 * per.v / (SELECT SUM(v) FROM per) < 1"},
+    {"id": "complex-all-states-period", "q": "ABHA IDs created by state in the last 3 months of data",
+     "kind": "set",
+     "ref": f"SELECT DISTINCT n.state_name FROM {T('top_indicators')} t JOIN {STATE_NAMES} n USING (state_code) "
+            f"WHERE {P3.replace('created_date', 't.created_date')}"},
 ]
 
 
@@ -98,6 +142,13 @@ def _ref_value(sql):
     if not r.ok or not r.rows:
         raise RuntimeError(f"reference query failed: {r.error}")
     return list(r.rows[0].values())[0]
+
+
+def _ref_set(sql):
+    r = get_bigquery_client().run_select(sql)
+    if not r.ok:
+        raise RuntimeError(f"reference query failed: {r.error}")
+    return {str(list(row.values())[0]).strip().lower() for row in r.rows}
 
 
 def _numbers(rows):
@@ -110,7 +161,9 @@ def _numbers(rows):
 
 
 def _close(a, b):
-    return abs(a - b) <= max(1.0, abs(b) * 0.0005)
+    # Counts: within 1 (or 0.05%). Percentages and other small numbers: within 0.011,
+    # so a correct answer rounded to 2 decimals still passes.
+    return abs(a - b) <= max(abs(b) * 0.0005, 1.0 if abs(b) >= 1000 else 0.011)
 
 
 class Runner:
@@ -166,6 +219,13 @@ def judge(case, out):
         first = rows[0] if rows else {}
         labels = [str(v).strip().lower() for v in first.values() if isinstance(v, str)]
         return (want in labels, f"want top={want!r} got first row={first}")
+    if kind == "set":
+        want = _ref_set(case["ref"])
+        got = {str(v).strip().lower() for row in res.get("rows") or [] for v in row.values() if isinstance(v, str)}
+        missing, extra = want - got, got - want
+        return (not missing and not extra,
+                f"want {len(want)} got {len(got)}" + (f" missing={sorted(missing)[:4]}" if missing else "")
+                + (f" extra={sorted(extra)[:4]}" if extra else ""))
     refs = [case["ref"]] if kind == "value" else case["refs"]
     wants = [float(_ref_value(r) or 0) for r in refs]
     got = _numbers(res.get("rows"))
