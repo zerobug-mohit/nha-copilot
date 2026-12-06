@@ -71,8 +71,15 @@ def resolve_entities(question: str, today: date | None = None) -> dict[str, Any]
                 "clarify": r.message,
             }
             for r in geo_hits
+            if r.status != "uncertain"
             for m in (r.matches or [None])
             if m is not None
+        ],
+        # Place words that MAY be a district but may also mean a region
+        # ("north east"); the graph's grounding step decides or asks.
+        "uncertain_geography": [
+            {"text": r.message, "candidates": [f"{m.name}, {m.state_name}" for m in r.matches or []]}
+            for r in geo_hits if r.status == "uncertain"
         ],
         "ambiguous_geography": [
             r.message for r in geo_hits if r.status == "ambiguous"

@@ -1,0 +1,92 @@
+import { useEffect, useState } from "react";
+import type { StepEvent } from "../api";
+
+/** Merge a step event into the list: same id updates in place, new id appends. */
+export function mergeStep(steps: StepEvent[], ev: StepEvent): StepEvent[] {
+  const i = steps.findIndex((s) => s.id === ev.id);
+  if (i === -1) return [...steps, ev];
+  const next = steps.slice();
+  next[i] = { ...steps[i], ...ev };
+  return next;
+}
+
+function StatusIcon({ status }: { status: StepEvent["status"] }) {
+  if (status === "running")
+    return (
+      <span className="mt-0.5 inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-brand/25 border-t-brand" />
+    );
+  if (status === "error")
+    return (
+      <svg className="mt-0.5 shrink-0 text-warn" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+        <path d="M12 8v5M12 16.5v.5" />
+        <circle cx="12" cy="12" r="9.5" />
+      </svg>
+    );
+  if (status === "waiting")
+    return <span className="mt-1 inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-gold" />;
+  return (
+    <svg className="mt-0.5 shrink-0 text-good-border" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5 12.5l4.5 4.5L19 7.5" />
+    </svg>
+  );
+}
+
+/**
+ * Claude-style live view of what the co-pilot is doing. Open while the turn is
+ * running or waiting for the user; collapses to a one-line summary when done.
+ */
+export default function ProgressPanel({
+  steps,
+  active,
+}: {
+  steps: StepEvent[];
+  active: boolean;
+}) {
+  const [open, setOpen] = useState(active);
+  useEffect(() => setOpen(active), [active]);
+  if (!steps.length) return null;
+
+  const running = steps.find((s) => s.status === "running");
+  const summary = active
+    ? running?.label ?? "Waiting for your input"
+    : `Worked through ${steps.length} step${steps.length === 1 ? "" : "s"}`;
+
+  return (
+    <div className="mb-2 rounded-lg border border-line bg-surface-alt/60">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-medium text-ink-muted hover:text-ink"
+        aria-expanded={open}
+      >
+        {active && running ? (
+          <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-brand/25 border-t-brand" />
+        ) : (
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={`transition-transform ${open ? "rotate-90" : ""}`}>
+            <path d="M9 6l6 6-6 6" />
+          </svg>
+        )}
+        <span className={active && running ? "shimmer-text" : ""}>{summary}</span>
+      </button>
+      {open && (
+        <ol className="space-y-1.5 border-t border-line px-3 py-2.5">
+          {steps.map((s) => (
+            <li key={s.id} className="flex gap-2 text-[12.5px] animate-in">
+              <StatusIcon status={s.status} />
+              <div className="min-w-0">
+                <div className={s.status === "running" ? "font-medium text-ink" : "text-ink"}>{s.label}</div>
+                {s.detail && <div className="text-[11.5px] text-ink-muted">{s.detail}</div>}
+                {s.items && s.items.length > 0 && (
+                  <ol className="mt-1 list-decimal space-y-0.5 pl-4 text-[11.5px] text-ink-muted">
+                    {s.items.map((it, i) => (
+                      <li key={i}>{it}</li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}

@@ -14,7 +14,61 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.db.schema import load_schemas  # noqa: E402
-from app.nl_to_sql.pipeline import run_turn  # noqa: E402
+from app.nl_to_sql.pipeline import run_turn as legacy_run_turn  # noqa: E402
+
+# --pipeline legacy (default, the original single-prompt pipeline) or
+# --pipeline graph (the LangGraph pipeline). Graph mode runs with the confirm
+# step OFF so cases are scored on understanding/clarifying + SQL, and a
+# clarifying question counts as action "clarify". Compare models by running
+# both modes against the same OPENAI_BASE_URL / OPENAI_MODEL, e.g.:
+#   python scripts/eval_model.py --pipeline graph
+PIPELINE = "graph" if "--pipeline" in sys.argv and sys.argv[sys.argv.index("--pipeline") + 1] == "graph" else "legacy"
+
+
+class _GraphRunner:
+    """Adapts the LangGraph pipeline to the legacy run_turn() result shape."""
+
+    def __init__(self):
+        import sqlite3
+
+        from langgraph.checkpoint.sqlite import SqliteSaver
+
+        import app.graph.builder as builder
+        from app.config import get_settings
+
+        get_settings().clarify_confirm = "never"
+        self.builder = builder
+        graph = builder.build_graph().compile(
+            checkpointer=SqliteSaver(sqlite3.connect(":memory:", check_same_thread=False)))
+        builder.get_chat_graph = lambda: graph
+        self.session = "eval-0"
+
+    def new_session(self, tag):
+        self.session = f"eval-{tag}"
+
+    def __call__(self, q, role="analyst", history=None):
+        r = type("R", (), {"action": "error", "sql": None, "rows": [], "answer": None, "message": None})()
+        for event, data in self.builder.stream_turn(username="eval", role=role,
+                                                    session_id=self.session, message=q):
+            if event == "clarify":
+                r.action, r.message = "clarify", data.get("message") or "; ".join(
+                    x["question"] for x in data.get("questions") or [])
+            elif event == "result":
+                r.action = data.get("action")
+                r.sql, r.rows = data.get("sql"), data.get("rows") or []
+                r.answer, r.message = data.get("answer"), data.get("message")
+            elif event == "error":
+                r.message = data.get("message")
+        return r
+
+
+_graph = _GraphRunner() if PIPELINE == "graph" else None
+
+
+def run_turn(q, role="analyst", history=None):
+    if _graph is None:
+        return legacy_run_turn(q, role=role, history=history)
+    return _graph(q, role=role)  # graph keeps its own per-session history
 
 DEV = re.compile(r"[ऀ-ॿ]")
 has_dev = lambda s: bool(DEV.search(s or ""))
@@ -117,6 +171,8 @@ MULTI = [
 
 
 def judge_single(c):
+    if _graph:
+        _graph.new_session(c["id"])
     r = run_turn(c["q"], role=c.get("role", "analyst"))
     reasons = []
     if not acc(r.action, c["action"]):
@@ -142,6 +198,8 @@ def judge_single(c):
 
 
 def judge_multi(c):
+    if _graph:
+        _graph.new_session(c["id"])
     history = []
     out = []
     for t in c["turns"]:
@@ -200,9 +258,14 @@ def main():
                 lines.append(f"        -> {'; '.join(rs)}")
 
     total = len(SINGLE) + len(MULTI)
-    header = f"EVAL: {passed}/{total} passed  ({fails} failed)\n"
+    from app.config import get_settings
+
+    st = get_settings()
+    header = (f"EVAL [{PIPELINE}] model={st.openai_model} base_url={st.openai_base_url or 'openai'}: "
+              f"{passed}/{total} passed  ({fails} failed)\n")
     text = header + "\n".join(lines)
-    Path(__file__).parent.joinpath("eval_report.txt").write_text(text, encoding="utf-8")
+    out = "eval_report.txt" if PIPELINE == "legacy" else "eval_report_graph.txt"
+    Path(__file__).parent.joinpath(out).write_text(text, encoding="utf-8")
     print(text.encode("ascii", "replace").decode())
 
 

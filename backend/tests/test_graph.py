@@ -1,0 +1,366 @@
+"""LangGraph pipeline tests — offline (scripted fake LLM + fake BigQuery)."""
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+from langgraph.checkpoint.sqlite import SqliteSaver
+
+import app.graph.builder as builder
+import app.graph.nodes as nodes
+from app.config import get_settings
+from app.db.bigquery_client import QueryResult
+from app.graph import governance
+from app.nl_to_sql.client import LLMClient, extract_json, set_llm_client
+
+SQL_OK = ("SELECT state_code, SUM(counts) AS transactions "
+          "FROM `p.d.scan_and_share` GROUP BY state_code ORDER BY transactions DESC LIMIT 10")
+
+INTERP = {"metric": "Scan & Share transactions", "geography": "All India (default)",
+          "period": "Full data window (default)", "breakdown": "By state, top 10",
+          "filters": "None", "restatement": "You want Scan & Share transactions by state."}
+
+
+class ScriptedLLM(LLMClient):
+    """Returns queued responses per step (keyed by schema_name)."""
+
+    def __init__(self, script: dict[str, list[dict]]):
+        self.script = {k: list(v) for k, v in script.items()}
+        self.calls: list[tuple[str, str]] = []  # (schema_name, user_prompt)
+
+    def generate_json(self, system_prompt, user_prompt, schema=None, schema_name="response"):
+        self.calls.append((schema_name, user_prompt))
+        queue = self.script.get(schema_name) or []
+        if not queue:
+            return {"summary": "Summary.", "insights": ["One."], "trends": []} if schema_name == "response" else {}
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def prompts_for(self, name):
+        return [u for n, u in self.calls if n == name]
+
+
+class FakeBQ:
+    def __init__(self, dry_errors=None, results=None):
+        self.dry_errors = list(dry_errors or [])
+        self.results = list(results or [])
+        self.ran: list[str] = []
+
+    def dry_run(self, sql):
+        err = self.dry_errors.pop(0) if self.dry_errors else None
+        return QueryResult(error=err, bytes_processed=None if err else 2_000_000)
+
+    def run_select(self, sql):
+        self.ran.append(sql)
+        if self.results:
+            return self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        return QueryResult(columns=["state_code", "transactions"],
+                           rows=[{"state_code": 10, "transactions": 50}, {"state_code": 28, "transactions": 30}],
+                           row_count=2)
+
+
+def understanding(ambiguities=None, intent="data", **extra):
+    return {"intent": intent, "message": extra.get("message", ""), "examples": extra.get("examples", []),
+            "interpretation": INTERP, "ambiguities": ambiguities or []}
+
+
+PLAN = {"tables": ["scan_share"], "steps": ["Take Scan & Share transactions", "Sum per state", "Top 10"],
+        "measure": "SUM(counts)"}
+SQL = {"sql": SQL_OK, "answer_template": "Transactions by state.",
+       "chart": {"type": "bar", "x": "state_code", "series": ["transactions"], "title": "By state"}}
+
+
+@pytest.fixture
+def env(monkeypatch):
+    """Fresh in-memory checkpointer + fake BigQuery for each test."""
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    graph = builder.build_graph().compile(checkpointer=SqliteSaver(conn))
+    monkeypatch.setattr(builder, "get_chat_graph", lambda: graph)
+    bq = FakeBQ()
+    monkeypatch.setattr(nodes, "get_bigquery_client", lambda: bq)
+    monkeypatch.setattr(get_settings(), "clarify_confirm", "always")
+    import app.query_log.logger as qlog
+
+    monkeypatch.setattr(qlog, "log_query", lambda **kw: "logged")
+    from app.semantic import profile
+
+    profile.set_profile({"tables": {}})  # no grounding data unless a test injects some
+    yield bq
+    profile.set_profile(None)
+
+
+def run(message=None, resume=None, session_id="s1", role="analyst"):
+    events = list(builder.stream_turn(username="u", role=role, session_id=session_id,
+                                      message=message, resume=resume, today="2026-07-06"))
+    return events
+
+
+def last(events, kind):
+    found = [d for e, d in events if e == kind]
+    return found[-1] if found else None
+
+
+# --------------------------------------------------------------------------- #
+def test_clear_question_confirms_then_answers(env):
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+
+    ev = run("Scan & Share transactions by state")
+    confirm = last(ev, "confirm")
+    assert confirm and confirm["restatement"].startswith("You want")
+    assert last(ev, "result") is None  # paused
+
+    ev = run(resume={"confirmed": True})
+    res = last(ev, "result")
+    assert res["action"] == "answer"
+    assert res["sql"] == SQL_OK
+    assert res["chart"]["type"] == "bar"
+    assert res["plan"]["steps"][0].startswith("Take")
+    labels = [d["label"] for e, d in ev if e == "step"]
+    assert "Planned the analysis" in labels and "Ran the query" in labels
+
+
+def test_ambiguity_asks_then_uses_answers(env):
+    amb = [{"dimension": "metric", "question": "Top by which measure?",
+            "options": ["Scan & Share volume", "Scan & Pay amount"]}]
+    llm = ScriptedLLM({"understanding": [understanding(amb), understanding()],
+                       "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+
+    ev = run("top facilities")
+    clar = last(ev, "clarify")
+    assert clar["questions"][0]["options"] == ["Scan & Share volume", "Scan & Pay amount"]
+
+    ev = run(resume={"answers": [{"question": "Top by which measure?", "answer": "Scan & Share volume"}]})
+    assert last(ev, "confirm") is not None
+    # The second understanding call saw the user's answer.
+    assert "Scan & Share volume" in llm.prompts_for("understanding")[-1]
+
+    ev = run(resume={"confirmed": True})
+    assert last(ev, "result")["action"] == "answer"
+    # Clarification answers reach the SQL writer too.
+    assert "Scan & Share volume" in llm.prompts_for("sql")[-1]
+
+
+def test_correction_loops_back_to_understanding(env):
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    run("Scan & Share by state")
+    ev = run(resume={"confirmed": False, "correction": "only government facilities"})
+    assert last(ev, "confirm") is not None  # asks again after revising
+    assert "only government facilities" in llm.prompts_for("understanding")[-1]
+
+
+def test_ambiguous_district_is_always_asked(env):
+    set_llm_client(ScriptedLLM({"understanding": [understanding()]}))
+    ev = run("facilities in Aurangabad")
+    clar = last(ev, "clarify")
+    assert clar and "aurangabad" in clar["questions"][0]["question"].lower()
+    assert len(clar["questions"][0]["options"]) >= 2
+
+
+def test_dry_run_error_triggers_repair(env, monkeypatch):
+    bq = FakeBQ(dry_errors=["Unrecognized name: date_created"])
+    monkeypatch.setattr(nodes, "get_bigquery_client", lambda: bq)
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL, SQL]})
+    set_llm_client(llm)
+    run("Scan & Share by state")
+    ev = run(resume={"confirmed": True})
+    assert last(ev, "result")["action"] == "answer"
+    sql_prompts = llm.prompts_for("sql")
+    assert len(sql_prompts) == 2
+    assert "Unrecognized name: date_created" in sql_prompts[1]
+
+
+def test_repair_gives_up_after_max_attempts(env, monkeypatch):
+    bq = FakeBQ(dry_errors=["bad"] * 10)
+    monkeypatch.setattr(nodes, "get_bigquery_client", lambda: bq)
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    run("Scan & Share by state")
+    ev = run(resume={"confirmed": True})
+    assert last(ev, "result")["action"] == "error"
+    assert len(llm.prompts_for("sql")) == get_settings().sql_max_attempts
+
+
+def test_write_statement_is_blocked_without_retry(env):
+    bad = {"sql": "DELETE FROM `p.d.scan_and_share` WHERE 1=1", "answer_template": ""}
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [bad]})
+    set_llm_client(llm)
+    run("delete stuff")
+    ev = run(resume={"confirmed": True})
+    assert last(ev, "result")["action"] == "error"
+    assert len(llm.prompts_for("sql")) == 1
+    assert env.ran == []  # never executed
+
+
+def test_rbac_blocks_viewer_district_query(env):
+    sql = {"sql": "SELECT district_name, SUM(counts) AS n FROM `p.d.scan_and_share` GROUP BY district_name",
+           "answer_template": ""}
+    set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [sql]}))
+    run("by district", role="viewer")
+    ev = run(resume={"confirmed": True}, role="viewer")
+    res = last(ev, "result")
+    assert res["action"] == "out_of_scope" and "state" in res["message"].lower()
+    assert env.ran == []
+
+
+def test_empty_result_rechecked_once_then_answered(env, monkeypatch):
+    empty = QueryResult(columns=["n"], rows=[], row_count=0)
+    bq = FakeBQ(results=[empty])
+    monkeypatch.setattr(nodes, "get_bigquery_client", lambda: bq)
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    run("q")
+    ev = run(resume={"confirmed": True})
+    res = last(ev, "result")
+    assert res["action"] == "answer" and res["rows"] == []
+    assert "FOUND NO MATCHING DATA" in llm.prompts_for("sql")[1]
+    assert len(bq.ran) == 2  # original + the re-checked (same) SQL, then accepted
+
+
+def test_chat_intent_returns_examples(env):
+    set_llm_client(ScriptedLLM({"understanding": [understanding(intent="chat", message="Hello!",
+                                                                examples=["ABHA by state"])]}))
+    res = last(run("hi"), "result")
+    assert res["action"] == "chat" and res["questions"][0]["question"] == "ABHA by state"
+
+
+def test_confirm_policy_never_skips_pause(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "clarify_confirm", "never")
+    set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]}))
+    ev = run("Scan & Share by state")
+    assert last(ev, "confirm") is None and last(ev, "result")["action"] == "answer"
+
+
+def test_new_message_while_paused_starts_fresh_turn(env):
+    llm = ScriptedLLM({"understanding": [understanding(intent="chat", message="Hi")]})
+    set_llm_client(llm)
+    llm.script["understanding"] = [understanding(), understanding(intent="chat", message="Hi")]
+    run("Scan & Share by state")  # pauses at confirm
+    res = last(run("hello"), "result")
+    assert res["action"] == "chat"
+
+
+def test_typed_reply_while_paused_keeps_the_question_in_context(env):
+    amb = [{"dimension": "metric", "question": "Best by which measure?",
+            "options": ["Active facility links", "Milestone"]}]
+    llm = ScriptedLLM({"understanding": [understanding(amb), understanding()]})
+    set_llm_client(llm)
+    run("show me the best bridges")  # pauses with a clarifying question
+    run("by number of active facility links")  # typed in the main box instead
+    last_prompt = llm.prompts_for("understanding")[-1]
+    assert "show me the best bridges" in last_prompt
+    assert "Best by which measure?" in last_prompt
+
+
+def test_history_carries_into_next_turn(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "clarify_confirm", "never")
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    run("Scan & Share by state")
+    run("what about Bihar?")
+    assert "Scan & Share by state" in llm.prompts_for("understanding")[-1]
+
+
+def test_resume_without_pause_is_an_error(env):
+    set_llm_client(ScriptedLLM({}))
+    assert last(run(resume={"confirmed": True}, session_id="nothing"), "error")
+
+
+def test_run_auto_never_pauses(env, monkeypatch):
+    amb = [{"question": "Which?", "options": ["A", "B"]}]
+    set_llm_client(ScriptedLLM({"understanding": [understanding(amb)], "plan": [PLAN], "sql": [SQL]}))
+    res = builder.run_auto("top facilities", role="analyst")
+    assert res["action"] == "answer"
+
+
+# --------------------------------------------------------------------------- #
+def test_sql_context_is_scoped_to_chosen_tables():
+    ctx = governance.sql_context(["scan_share"])
+    assert "Scan & Share transactions" in ctx
+    assert "HPR registration" not in ctx  # §3 not included
+    assert "Output format" not in ctx  # §14 excluded
+    assert len(ctx) < governance.full_size_chars() * 0.5
+    two = governance.sql_context(["scan_pay", "facility_registry"])
+    assert "Facility ID relationships" in two  # joins included for multi-table
+
+
+def test_extract_json_variants():
+    assert extract_json('{"a": 1}') == {"a": 1}
+    assert extract_json('```json\n{"a": 2}\n```') == {"a": 2}
+    assert extract_json('<think>hmm {x}</think> Sure! {"a": 3, "b": "}"} done') == {"a": 3, "b": "}"}
+    assert extract_json('{"a": [1, 2,],}') == {"a": [1, 2]}
+    assert extract_json("no json here") is None
+
+
+def test_period_question_dropped_when_no_time_given(env):
+    amb = [{"dimension": "period", "question": "Which period?", "options": ["All time", "Last 30 days"]}]
+    set_llm_client(ScriptedLLM({"understanding": [understanding(amb)]}))
+    ev = run("Which districts created the most ABHA?")
+    assert last(ev, "clarify") is None and last(ev, "confirm") is not None
+
+
+def test_period_question_dropped_whatever_its_label(env):
+    amb = [{"dimension": "other", "question": "What is the desired time frame for this analysis?",
+            "options": ["All time", "Last 30 days"]}]
+    set_llm_client(ScriptedLLM({"understanding": [understanding(amb)]}))
+    assert last(run("Which districts created the most ABHA?"), "clarify") is None
+
+
+def test_period_question_kept_for_vague_time_words(env):
+    amb = [{"dimension": "period", "question": "Which period?", "options": ["Last 7 days", "Last 30 days"]}]
+    set_llm_client(ScriptedLLM({"understanding": [understanding(amb)]}))
+    assert last(run("Show recent ABHA creation"), "clarify") is not None
+
+
+def test_lint_flags_state_only_join_to_master():
+    from app.graph.sql_lint import lint_sql
+
+    fanout = ("SELECT m.state_name, SUM(s.counts) FROM `p.d.scan_and_share` s "
+              "JOIN `p.d.state_district_master` m ON s.state_code = m.state_code GROUP BY 1")
+    assert lint_sql(fanout) and "WRONG TOTALS" in lint_sql(fanout)
+    ok_district = ("SELECT SUM(s.counts) FROM `p.d.scan_and_share` s JOIN `p.d.state_district_master` m "
+                   "ON s.state_code = m.state_code AND s.district_code = m.district_code")
+    ok_distinct = ("SELECT m.state_name, SUM(s.counts) FROM `p.d.scan_and_share` s JOIN "
+                   "(SELECT DISTINCT state_code, state_name FROM `p.d.state_district_master`) m "
+                   "ON s.state_code = m.state_code GROUP BY 1")
+    assert lint_sql(ok_district) is None and lint_sql(ok_distinct) is None
+    assert lint_sql("SELECT SUM(counts) FROM `p.d.scan_and_share` WHERE state_code = 10") is None
+
+
+def test_fanout_join_is_repaired_before_running(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "clarify_confirm", "never")
+    bad = {"sql": "SELECT m.state_name, SUM(s.counts) AS n FROM `p.d.scan_and_share` s JOIN "
+                  "`p.d.state_district_master` m ON s.state_code = m.state_code GROUP BY 1",
+           "answer_template": ""}
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [bad, SQL]})
+    set_llm_client(llm)
+    res = last(run("Scan & Share by state"), "result")
+    assert res["action"] == "answer" and res["sql"] == SQL_OK
+    assert "WRONG TOTALS" in llm.prompts_for("sql")[1]
+    assert env.ran == [SQL_OK]  # the double-counting query never ran
+
+
+def test_grounded_filters_reach_sql_and_confirm_card(env):
+    from app.semantic import profile
+
+    states = ["Arunachal Pradesh", "Assam", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Sikkim", "Tripura",
+              "Bihar", "Kerala", "Odisha", "Gujarat", "Rajasthan", "Punjab", "Goa", "Haryana"]
+    profile.set_profile({"tables": {"state_district_master": {"rows": 1, "columns": {}, "dates": {}, "text": {
+        "state_name": {"distinct": len(states), "values": {s: 1 for s in states}}}}}})
+    interp = dict(INTERP, geography="North East")
+    llm = ScriptedLLM({
+        "understanding": [{"intent": "data", "message": "", "examples": [], "interpretation": interp,
+                           "ambiguities": []}],
+        "grounding": [{"places": [{"text": "north east", "states": states[:8], "explanation": "NE states"}],
+                       "categories": [], "names": [], "unclear": []}],
+        "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    ev = run("ABHA ids made in north east states")
+    confirm = last(ev, "confirm")
+    assert "8 states" in confirm["interpretation"]["mappings"]
+    assert any(d.get("id") == "ground" and d["status"] == "done" for e, d in ev if e == "step")
+    run(resume={"confirmed": True})
+    sql_prompt = llm.prompts_for("sql")[-1]
+    assert "GROUNDED FILTERS" in sql_prompt and "state_code IN (11, 12, 13, 14, 15, 16, 17, 18)" in sql_prompt
+    assert "state_code IN (11" in llm.prompts_for("plan")[-1]

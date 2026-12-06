@@ -1,13 +1,17 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { sendMessage } from "../api";
+import { useEffect, useRef, useState } from "react";
+import {
+  streamChat,
+  type ChatResponse,
+  type ClarifyAnswer,
+  type ConfirmAnswer,
+  type StreamEvent,
+} from "../api";
 import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
 import Avatar from "./Avatar";
 import Explorer from "./Explorer";
-import MessageBubble, { type ChatMessage } from "./MessageBubble";
+import MessageBubble, { type ChatMessage, type TurnState } from "./MessageBubble";
+import { mergeStep } from "./ProgressPanel";
 import WeeklyReport from "./WeeklyReport";
-
-// Lazy — keeps react-pdf / pdfjs out of the main bundle until the tab is opened.
-const PdfChat = lazy(() => import("./PdfChat"));
 
 const SUGGESTIONS = [
   "How many facilities are registered by ownership type?",
@@ -36,11 +40,12 @@ export default function ChatWindow({
 }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  // Ref, not state: stream callbacks need the latest id between renders.
+  const sessionIdRef = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
-  const [tab, setTab] = useState<"chat" | "explorer" | "pdfs">("chat");
+  const [tab, setTab] = useState<"chat" | "explorer">("chat");
   const endRef = useRef<HTMLDivElement>(null);
   // Speech-to-text still needs one language hint; auto-pick from the browser
   // locale (Hindi locale -> hi-IN, otherwise Indian English which also handles
@@ -77,24 +82,108 @@ export default function ChatWindow({
     submit(text);
   }
 
-  async function submit(text: string) {
-    if (!text.trim() || busy) return;
-    setMessages((m) => [...m, { sender: "user", text }]);
-    setInput("");
+  function patch(id: string, fn: (m: ChatMessage) => ChatMessage) {
+    setMessages((ms) => ms.map((m) => (m.id === id ? fn(m) : m)));
+  }
+  function patchTurn(id: string, fn: (t: TurnState) => Partial<TurnState>, extra: Partial<ChatMessage> = {}) {
+    patch(id, (m) => (m.turn ? { ...m, ...extra, turn: { ...m.turn, ...fn(m.turn) } } : m));
+  }
+
+  /** Stream one turn (or a resume) into the assistant message `id`. */
+  async function runStream(id: string, body: { message?: string; resume?: ClarifyAnswer | ConfirmAnswer }) {
     setBusy(true);
+    let finished = false;
+    const fail = (message: string) => {
+      const data: ChatResponse = {
+        session_id: sessionIdRef.current ?? "",
+        action: "error",
+        message,
+        columns: [],
+        rows: [],
+        context_chips: {},
+      };
+      patchTurn(
+        id,
+        (t) => ({
+          status: "error",
+          steps: t.steps.map((s) => (s.status === "running" ? { ...s, status: "error" as const } : s)),
+        }),
+        { text: message, data }
+      );
+    };
     try {
-      const res = await sendMessage(token, text, sessionId);
-      setSessionId(res.session_id);
-      const body = res.answer ?? res.message ?? "(no response)";
-      setMessages((m) => [...m, { sender: "assistant", text: body, data: res }]);
+      await streamChat(token, { ...body, session_id: sessionIdRef.current }, (e: StreamEvent) => {
+        switch (e.event) {
+          case "session":
+            sessionIdRef.current = e.data.session_id;
+            break;
+          case "step":
+            patchTurn(id, (t) => ({ steps: mergeStep(t.steps, e.data) }));
+            break;
+          case "clarify":
+            finished = true;
+            patchTurn(id, (t) => ({ status: "paused", pauses: [...t.pauses, { clarify: e.data }] }));
+            break;
+          case "confirm":
+            finished = true;
+            patchTurn(id, (t) => ({ status: "paused", pauses: [...t.pauses, { confirm: e.data }] }));
+            break;
+          case "result":
+            finished = true;
+            patchTurn(id, () => ({ status: "done" }), {
+              text: e.data.answer ?? e.data.message ?? "(no response)",
+              data: e.data,
+            });
+            break;
+          case "error":
+            finished = true;
+            fail(e.data.message);
+            break;
+        }
+      });
+      if (!finished) fail("The connection ended before an answer arrived. Please try again.");
     } catch (err) {
-      setMessages((m) => [
-        ...m,
-        { sender: "assistant", text: `Error: ${(err as Error).message}` },
-      ]);
+      fail(`Error: ${(err as Error).message}`);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function submit(text: string) {
+    if (!text.trim() || busy) return;
+    const id = `a-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setMessages((ms) => [
+      // A new question abandons any question still waiting for an answer.
+      ...ms.map((m) =>
+        m.turn?.status === "paused"
+          ? {
+              ...m,
+              turn: {
+                ...m.turn,
+                status: "done" as const,
+                pauses: m.turn.pauses.map((p) =>
+                  p.answered === undefined ? { ...p, answered: "— continued in your next message" } : p
+                ),
+              },
+            }
+          : m
+      ),
+      { sender: "user", text },
+      { id, sender: "assistant", text: "", turn: { status: "running", steps: [], pauses: [] } },
+    ]);
+    setInput("");
+    await runStream(id, { message: text });
+  }
+
+  /** Answer the open pause (clarify or confirm) of message `index`. */
+  function answerPause(index: number, resume: ClarifyAnswer | ConfirmAnswer, summary: string) {
+    const msg = messages[index];
+    if (!msg?.id || busy) return;
+    patchTurn(msg.id, (t) => ({
+      status: "running",
+      pauses: t.pauses.map((p) => (p.answered === undefined ? { ...p, answered: summary } : p)),
+    }));
+    runStream(msg.id, { resume });
   }
 
   return (
@@ -118,7 +207,6 @@ export default function ChatWindow({
           {([
             { key: "chat", label: "Chat with Data" },
             { key: "explorer", label: "Data Explorer" },
-            { key: "pdfs", label: "Chat with PDFs" },
           ] as const).map((t) => (
             <button
               key={t.key}
@@ -145,13 +233,7 @@ export default function ChatWindow({
         </div>
       </header>
 
-      {tab === "pdfs" ? (
-        <div className="min-h-0 flex-1">
-          <Suspense fallback={<div className="p-6 text-sm text-ink-faint">Loading…</div>}>
-            <PdfChat token={token} />
-          </Suspense>
-        </div>
-      ) : tab === "explorer" ? (
+      {tab === "explorer" ? (
         <div className="flex-1 overflow-y-auto">
           <Explorer
             token={token}
@@ -203,6 +285,8 @@ export default function ChatWindow({
             onSubmitEdit={submitEdit}
             onCancelEdit={cancelEdit}
             onQuickReply={(text) => submit(text)}
+            onClarify={answerPause}
+            onConfirm={answerPause}
             onDrill={(value, dimension) => {
               // Compose a self-contained drill query using the question that
               // produced this chart (the preceding user message).
@@ -211,19 +295,6 @@ export default function ChatWindow({
             }}
           />
         ))}
-        {busy && (
-          <div className="flex justify-start gap-2 animate-in">
-            <Avatar live />
-            <div className="flex items-center gap-2.5 rounded-lg rounded-tl-sm border border-line bg-surface px-4 py-3 shadow-soft">
-              <span className="inline-flex items-center gap-1">
-                <span className="dot h-1.5 w-1.5 rounded-full bg-brand" />
-                <span className="dot h-1.5 w-1.5 rounded-full bg-brand" />
-                <span className="dot h-1.5 w-1.5 rounded-full bg-brand" />
-              </span>
-              <span className="shimmer-text text-[12px] font-medium">Analyzing your question…</span>
-            </div>
-          </div>
-        )}
         <div ref={endRef} />
       </main>
 

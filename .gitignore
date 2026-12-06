@@ -4,6 +4,8 @@ __pycache__/
 *.pyc
 backend/.env
 backend/query_log.sqlite
+backend/graph_state.sqlite*
+backend/data_profile.json
 backend/.pytest_cache/
 
 # Node / frontend
@@ -25,6 +27,9 @@ Thumbs.db
 # Local data extracts
 backend/*.csv
 
-# Chat-with-PDFs: source PDFs (user/Drive data) and the built index cache
-backend/pdfs/
-backend/pdf_index/
+# Generated eval reports (numbers are recorded in docs/intelligence-playbook.md)
+backend/scripts/*_report.txt
+
+# Local tooling output / editor settings
+.archify/
+.vscode/

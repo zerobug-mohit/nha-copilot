@@ -436,7 +436,8 @@ these EXACT values, they are NOT all spelled-out words):**
   `'Government'`, `'Private'`.
 - `partner_ownership` follows the same coded `G`/`P` scheme as `facility_ownership`.
 - `hpr_type`: `'d'` (Doctor), `'n'` (Nurse), `'p'` (Pharmacist).
-- `active` (`{LINKED_FACILITY_TABLE}`): `'t'` / `'f'`.
+- `active` (`{LINKED_FACILITY_TABLE}`): `'t'` (Active), `'f'` (Inactive) — an active
+  facility-bridge link is a row with `active = 't'`.
 - `payment_status` (`{SCAN_PAY_TABLE}`): messy in the full data — values include
   `SUCCESS`, `FAIL`, `FAILURE`, `CANCELED`, `PENDING`, and mixed case (`Pending`).
   When grouping/filtering, normalize with `UPPER(payment_status)` and treat

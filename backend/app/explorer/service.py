@@ -1,7 +1,7 @@
 """Explorer: proactively surface interesting trends/patterns.
 
 A (stronger) model proposes diverse, non-obvious analytical questions; each is run
-through the normal NL-to-SQL pipeline to produce a chart + insight card. Results
+through the LangGraph pipeline in auto mode (no clarification pauses) to produce a chart + insight card. Results
 are cached per role so the tab loads instantly after the first generation.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ import decimal
 import logging
 
 from app.nl_to_sql.client import get_explorer_llm
-from app.nl_to_sql.pipeline import run_turn
+from app.graph.builder import run_auto
 
 logger = logging.getLogger(__name__)
 
@@ -83,24 +83,24 @@ def generate_insights(role: str, want: int = 6, force: bool = False) -> dict:
         if len(cards) >= want:
             break
         try:
-            res = run_turn(pr["question"], role=role)
+            res = run_auto(pr["question"], role=role)
         except Exception:  # noqa: BLE001
             logger.warning("Explorer run failed for %r", pr["question"], exc_info=True)
             continue
-        if res.action != "answer" or not res.rows:
+        if res.get("action") != "answer" or not res.get("rows"):
             continue
-        analysis = res.analysis or {}
+        analysis = res.get("analysis") or {}
         cards.append(
             {
                 "title": pr["title"],
                 "question": pr["question"],
                 "why": pr["why"],
-                "summary": analysis.get("summary") or res.answer or "",
+                "summary": analysis.get("summary") or res.get("answer") or "",
                 "insights": analysis.get("insights") or [],
-                "chart": res.chart,
-                "columns": res.columns,
-                "rows": _jsonable(res.rows),
-                "sql": res.sql,
+                "chart": res.get("chart"),
+                "columns": res.get("columns") or [],
+                "rows": _jsonable(res.get("rows") or []),
+                "sql": res.get("sql"),
             }
         )
 

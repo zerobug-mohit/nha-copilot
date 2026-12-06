@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,6 +25,35 @@ from openpyxl import load_workbook
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+
+# Devanagari (Hindi) names for states/UTs -> the English name used to look up the
+# LGD code. _norm() keeps only Latin letters, so Hindi questions ("बिहार में …")
+# need this separate whole-word scan. Districts are not covered (too many); the
+# LLM still reads the raw question for those.
+HINDI_STATE_NAMES: dict[str, str] = {
+    "आंध्र प्रदेश": "Andhra Pradesh", "आन्ध्र प्रदेश": "Andhra Pradesh",
+    "अरुणाचल प्रदेश": "Arunachal Pradesh", "असम": "Assam", "बिहार": "Bihar",
+    "छत्तीसगढ़": "Chhattisgarh", "छत्तीसगढ": "Chhattisgarh", "गोवा": "Goa",
+    "गुजरात": "Gujarat", "हरियाणा": "Haryana", "हरयाणा": "Haryana",
+    "हिमाचल प्रदेश": "Himachal Pradesh", "झारखंड": "Jharkhand", "झारखण्ड": "Jharkhand",
+    "कर्नाटक": "Karnataka", "केरल": "Kerala", "केरला": "Kerala",
+    "मध्य प्रदेश": "Madhya Pradesh", "महाराष्ट्र": "Maharashtra", "मणिपुर": "Manipur",
+    "मेघालय": "Meghalaya", "मिज़ोरम": "Mizoram", "मिजोरम": "Mizoram",
+    "नागालैंड": "Nagaland", "नगालैंड": "Nagaland", "ओडिशा": "Odisha", "ओड़िशा": "Odisha",
+    "उड़ीसा": "Odisha", "पंजाब": "Punjab", "राजस्थान": "Rajasthan", "सिक्किम": "Sikkim",
+    "तमिलनाडु": "Tamil Nadu", "तमिल नाडु": "Tamil Nadu", "तेलंगाना": "Telangana",
+    "त्रिपुरा": "Tripura", "उत्तर प्रदेश": "Uttar Pradesh", "उत्तराखंड": "Uttarakhand",
+    "उत्तराखण्ड": "Uttarakhand", "पश्चिम बंगाल": "West Bengal",
+    "अंडमान और निकोबार": "Andaman and Nicobar Islands", "अंडमान निकोबार": "Andaman and Nicobar Islands",
+    "चंडीगढ़": "Chandigarh", "दादरा और नगर हवेली": "The Dadra And Nagar Haveli And Daman And Diu",
+    "दादरा नगर हवेली": "The Dadra And Nagar Haveli And Daman And Diu", "दमन और दीव": "The Dadra And Nagar Haveli And Daman And Diu",
+    "दिल्ली": "Delhi", "जम्मू और कश्मीर": "Jammu and Kashmir", "जम्मू कश्मीर": "Jammu and Kashmir",
+    "लद्दाख": "Ladakh", "लक्षद्वीप": "Lakshadweep", "पुडुचेरी": "Puducherry", "पांडिचेरी": "Puducherry",
+}
+_DEVANAGARI = "\u0900-\u097F"
+# District names made only of compass words — these collide with regions.
+_DIRECTION_RE = re.compile(r"(?:(?:north|south|east|west|central|northeast|northwest|southeast|southwest)\s*)+")
 
 
 @dataclass
@@ -291,17 +321,46 @@ class GeographyResolver:
                     GeoResolution(status="resolved", matches=[self._state_match(code, name)])
                 )
 
-        # Districts (skip if same token already matched a state).
-        for key, entries in self._district_by_name.items():
-            if not key or f" {key} " not in norm_text:
+        # Hindi (Devanagari) state names, matched as whole words: "असम" must not
+        # match inside "असमान".
+        raw = unicodedata.normalize("NFC", text or "")
+        if any("\u0900" <= ch <= "\u097f" for ch in raw):
+            for hindi, english in HINDI_STATE_NAMES.items():
+                hit = self._state_by_name.get(_norm(english))
+                if not hit or hit[1] in seen:
+                    continue
+                pat = rf"(?<![{_DEVANAGARI}]){re.escape(unicodedata.normalize('NFC', hindi))}(?![{_DEVANAGARI}])"
+                if re.search(pat, raw):
+                    seen.add(hit[1])
+                    results.append(
+                        GeoResolution(status="resolved", matches=[self._state_match(*hit)])
+                    )
+
+        # Districts (skip if same token already matched a state). Longest phrase
+        # wins: "North East" must not also yield the districts "North" and "East".
+        state_keys = [k for k, (_, n) in self._state_by_name.items() if len(k) > 2 and n in seen]
+        hits = sorted((k for k in self._district_by_name if k and f" {k} " in norm_text),
+                      key=len, reverse=True)
+        taken: list[str] = list(state_keys)
+        for key in hits:
+            if any(f" {key} " in f" {t} " for t in taken):
                 continue
+            taken.append(key)
+            entries = self._district_by_name[key]
             label = entries[0]["district_name"]
             if label in seen:
                 continue
             seen.add(label)
             res = self.resolve(label)
-            if res.status in ("resolved", "ambiguous"):
-                results.append(res)
+            if res.status not in ("resolved", "ambiguous"):
+                continue
+            # A district named only by compass words ("North East", "South") is weak
+            # evidence unless its state is also mentioned: the user may mean a region.
+            if _DIRECTION_RE.fullmatch(key) and not any(
+                f" {_norm(e['state_name'])} " in norm_text for e in entries
+            ):
+                res = GeoResolution(status="uncertain", matches=res.matches, message=label)
+            results.append(res)
         return results
 
 
