@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { StepEvent } from "../api";
 import { withUpcoming, type ShownStep } from "../lib/progress";
 
@@ -35,8 +35,9 @@ function StatusIcon({ status }: { status: ShownStep["status"] }) {
 }
 
 /**
- * Claude-style live view of what the co-pilot is doing. Open while the turn is
- * running or waiting for the user; collapses to a one-line summary when done.
+ * Live view of what the co-pilot is doing. Collapsed by default — also while
+ * the turn runs — showing only the current step on one line; the user can
+ * expand it to see every step. It never opens or closes on its own.
  */
 export default function ProgressPanel({
   steps,
@@ -45,15 +46,17 @@ export default function ProgressPanel({
   steps: StepEvent[];
   active: boolean;
 }) {
-  const [open, setOpen] = useState(active);
-  useEffect(() => setOpen(active), [active]);
+  const [open, setOpen] = useState(false);
   const shown = withUpcoming(steps, active);
   if (!shown.length) return null;
 
-  const running = steps.find((s) => s.status === "running");
+  const running = [...steps].reverse().find((s) => s.status === "running");
+  const waiting = steps.some((s) => s.status === "waiting");
+  const latest = steps[steps.length - 1];
   const summary = active
-    ? running?.label ?? (steps.length ? "Waiting for your input" : "Starting…")
+    ? running?.label ?? (waiting ? "Waiting for your input" : latest?.label ?? "Working…")
     : `Worked through ${steps.length} step${steps.length === 1 ? "" : "s"}`;
+  const detail = active && running?.detail ? running.detail : "";
 
   return (
     <div className="mb-2 rounded-lg border border-line bg-surface-alt/60">
@@ -62,14 +65,17 @@ export default function ProgressPanel({
         className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-medium text-ink-muted hover:text-ink"
         aria-expanded={open}
       >
-        {active && running ? (
-          <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-brand/25 border-t-brand" />
-        ) : (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={`transition-transform ${open ? "rotate-90" : ""}`}>
-            <path d="M9 6l6 6-6 6" />
-          </svg>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`}>
+          <path d="M9 6l6 6-6 6" />
+        </svg>
+        {active && running && (
+          <span className="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-brand/25 border-t-brand" />
         )}
-        <span className={active && running ? "shimmer-text" : ""}>{summary}</span>
+        {active && !running && waiting && <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-gold" />}
+        <span className="min-w-0 truncate">
+          <span className={active && running ? "shimmer-text" : ""}>{summary}</span>
+          {detail && !open && <span className="ml-1.5 font-normal text-ink-muted/80">· {detail}</span>}
+        </span>
       </button>
       {open && (
         <ol className="space-y-1.5 border-t border-line px-3 py-2.5">
