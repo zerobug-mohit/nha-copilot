@@ -147,7 +147,7 @@ def test_coverage_passes_when_every_grounded_filter_is_applied():
 def test_coverage_flags_missing_filter_and_proposes_the_right_table():
     sql = f"SELECT SUM(registered_count) FROM `p.d.health_professionals_registry` WHERE hpr_type = 'p'"
     msg, add = V.coverage_check(sql, _g(PHARM))
-    assert "IGNORES FILTERS" in msg and add == ["facility_registry"]
+    assert "DOES NOT MATCH THE FILTERS" in msg and add == ["facility_registry"]
     msg, _ = V.coverage_check(f"SELECT SUM(overall_count) FROM {TI} WHERE state_code IN (12,13)", _g(GEO_NE))
     assert "north east" in msg
 
@@ -209,3 +209,27 @@ def test_count_rows_on_an_aggregated_table_must_use_its_measure():
     assert V.measure_check(f"SELECT COUNT(DISTINCT hfr_id) FROM `{t}`") is None   # counting entities
     f = get_settings().table_map["facility_registry"]
     assert V.measure_check(f"SELECT COUNT(*) FROM `{f}`") is None                 # no SUM measure in governance
+
+
+def test_grounded_filter_must_not_be_widened():
+    pending = {"kind": "value", "mention": "pending", "column": "payment_status", "values": ["PENDING", "Pending"],
+               "tables": ["scan_pay"], "sql": "payment_status IN ('PENDING', 'Pending')",
+               "alts": [{"column": "payment_status", "values": ["PENDING", "Pending"], "tables": ["scan_pay"]}]}
+    wide = f"SELECT SUM(facility_count) FROM {SP} WHERE UPPER(payment_status) IN ('PENDING', 'FAIL', 'FAILURE')"
+    msg, _ = V.coverage_check(wide, _g(pending))
+    assert msg and "'FAIL'" in msg and "'FAILURE'" in msg
+    exact = f"SELECT SUM(facility_count) FROM {SP} WHERE UPPER(payment_status) = 'PENDING'"
+    assert V.coverage_check(exact, _g(pending)) == (None, [])
+
+
+def test_breakdown_nobody_asked_for_is_flagged():
+    grouped = f"SELECT state_code, SUM(overall_count) FROM {TI} WHERE state_code IN (11,12) GROUP BY state_code"
+    total = f"SELECT SUM(overall_count) FROM {TI} WHERE state_code IN (11,12)"
+    assert V.breakdown_check(grouped, "north east states mein kitne ABHA bane?")
+    assert V.breakdown_check(grouped, "how many abha ids are made in north east?")
+    assert V.breakdown_check(total, "how many abha ids are made in north east?") is None
+    for asked in ("How many ABHA by state in the north east?", "ABHA per month in 2026",
+                  "Which state has the most ABHA?", "how many ABHA in each north east state?",
+                  "har rajya mein kitne ABHA bane?"):
+        assert V.breakdown_check(grouped, asked) is None, asked
+    assert V.breakdown_check(grouped, "how many ABHA in north east?", "Breakdown: by state") is None

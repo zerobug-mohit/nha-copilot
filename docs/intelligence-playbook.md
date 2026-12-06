@@ -66,10 +66,12 @@ Small models are good at picking from a list and bad at recalling facts. So:
 | Swapped fields are repaired (`"text": "t.col", "column": "d"`) | A broken duplicate entry turned a correct match into "did you mean…?" |
 | A phrase already grounded is never asked about | Same as above |
 | Column names used as the "mention" are mapped back to the user's phrase | Alternatives failed to merge |
+| **Evidence the model dropped is added back**: glossary codes and exact / word-form stored values found in the user's words become filters even if the model skipped them | "pending" was sometimes left unmapped, and the SQL then chose its own status values |
 | **Every restriction is accounted for**: each word restricting a count ("how many *Ayush wellness spa* facilities") is matched to the data, a resolved place, grounded by word form, or asked about | The model mapped the phrase to a column name, the evidence rule dropped it, and the tool would have counted *all* facilities — a silent guess |
 
-- **Places get the same treatment**: a region expands to member states via a
-  focused call; disputed membership becomes a choice; the longest place match
+- **Places get the same treatment**: a region defined in the governance doc
+  (§11 "Standard regions", e.g. North East = 8 states) is used as written; any
+  other region expands via a focused call; disputed membership becomes a choice; the longest place match
   wins; compass-word district names ("North East", "South" in Delhi) without
   their state are *uncertain*, not resolved.
 
@@ -106,7 +108,13 @@ question or the data already settles them:
 5. an offer to add a filter the user never mentioned ("all facilities, or only
    government?") — no filter is the default;
 6. "which period?" when no vague time word was used — the default is the full
-   data window.
+   data window;
+7. any measure question on "how many <thing the data names>" — the user already
+   said what to count (found when Gemma asked whether ABHA IDs were "created by
+   facilities or by health professionals"; the data's own rows-vs-entities
+   question is separate and still asked);
+8. "broken down, or a single total?" on "how many" with no breakdown word —
+   one total is the default (the same rule the SQL check enforces).
 
 Questions about the *measure* ("top by what?", "usage of which product?",
 "compare on what?") and vague time ("recently") are left to the model — that is
@@ -117,8 +125,26 @@ where its judgement is good.
 Prompt rules are followed most of the time, not all of the time. Anything that
 must always happen is code: ambiguous places are always asked in round one; the
 grain question is computed from the profile; geography completeness is checked
-(a place the user named must end up resolved, grounded or asked); safety, PII,
-role access and execution never depend on the model.
+(a place the user named must end up resolved, grounded or asked); a new question
+that names nothing measurable ("show me the usage in Bihar") always asks which
+measure — the model noticed only 1 time in 3; safety, PII, role access and
+execution never depend on the model.
+
+**Decisions that depend on the data are made by code.** "North East" is both a
+region and a Delhi district. The question "region or district?" used to depend
+on the grounding model mapping the place badly; once the region came from the
+governance doc, the model's mapping was clean and the question silently
+disappeared (asked 1 time in 3). Now code decides: when a district with the same
+name exists and the user's wording doesn't settle it ("north east *states*" →
+region, "*district*"/"*Delhi*" → district), the question is always asked.
+Lesson: fixing one step can remove the accident another step relied on —
+re-run the ambiguity eval after accuracy fixes, not only the other way round.
+
+**Facts belong in the governance doc, not in the model's memory.** Region
+membership was the last thing left to the model's knowledge, and Gemma left
+Sikkim out of "North East" in some runs. Official groupings now live in
+`GOVERNANCE.md` §11 next to the code meanings; only regions not listed there
+are expanded by the model (and shown on the confirm card).
 
 ## Principle 5 — Verify the SQL against the data, not just the syntax
 
@@ -130,6 +156,8 @@ role access and execution never depend on the model.
 | No date filter when the question names no time | Invented "last 30 days" |
 | Fan-out: joined non-measure tables must be unique on the join keys | Double-counted totals |
 | Every grounded filter applied; the plan gets the table that can hold it | Filter silently dropped |
+| **No invented breakdown**: "how many …?" with no breakdown word (by, per, each, -wise, which, top, monthly, har, प्रति…) must return one total, not `GROUP BY` rows | "north east states mein kitne ABHA bane?" returned one row per state (the model read "states" as "per state"); the answer had the right data in the wrong shape |
+| **A grounded filter is not widened**: on a grounded column every compared value must be a grounded value | "pending" became `IN ('PENDING','FAIL','FAILURE')` — 6,942 instead of 1,520. This, not row counting, was the real cause of the flaky pending-payments case |
 | Categorical filters nobody asked for are removed | Model added `status = 'SUCCESS'` |
 | **Right measure**: `COUNT(*)` on a table whose rows are already aggregates is replaced by the governance measure (`SUM(facility_count)`); `COUNT(DISTINCT id)` for entities stays | "pending payments" counted 6,942 rows instead of 1,520 transactions. The measures are read from the governance table descriptions, not column names (facility_registry has `registered_count` but facilities are `COUNT(DISTINCT hfr_id)`) |
 | **Join coverage**: a redundant join that drops rows is repaired; a needed lossy join gets a caveat | AIIMS: join to an incomplete registry kept 7% of facilities, though the name was already in the table |
@@ -163,14 +191,15 @@ Results on Gemma 4 E4B (a small local model), 9-table sample data:
 | + data profile, grounding, SQL checks | 17/21 | — | — |
 | + join coverage, grain question | not run in full (both target cases pass) | 36/36 (100%) | 28/36 (78%) |
 | + settled-question check, field repair, restriction coverage, word forms | 18/21 | 36/36 (100%), all relevant | 36/36 (100%) |
-| + interpretation check, measure check | full run pending (the 2 regressions now pass individually) | 35/36 (97%) | 35/36 (97%) |
+| + interpretation check, measure check | 18/21 | 34/36 (94%) | 36/36 (100%) |
+| + model-server adaptation (client), governance regions, no widened filters, evidence add-back, missing-measure backstop, count settles the measure, no invented breakdown, code-decided region-vs-district | **21/21** | **36/36 (100%), all relevant** | **36/36 (100%)** |
 
-The last row's two misses happened once each in 3 runs (usage in Bihar
-stayed quiet once; prescriptions in Andhra Pradesh asked once) and did not
-occur in the run before — run-to-run variation of a 4B model, not a rule
-change. The known remaining hard-eval failure is the Hinglish North East
-question (the model's region list omits Sikkim; the confirm card shows the
-states so the user can correct it).
+Each eval question runs 3 times; the last row had no miss in any run. Earlier
+rows' single misses (e.g. "usage in Bihar" quiet 1 time in 3) were the
+patterns the later rules removed: each was traced to its cause (a measure the
+model failed to notice, a filter widened with related values, a per-state
+breakdown nobody asked for) and fixed by a general rule, not a per-question
+patch.
 
 **Removing a question can expose a wrong default.** Suppressing an unnecessary
 question means the model's own reading now runs unchallenged, so every
@@ -181,6 +210,24 @@ the interpretation and the measure, not by restoring the question).
 When adding a rule: add its unit test (`tests/test_grounding.py`,
 `tests/test_sql_verify.py`), then re-run **both** evals. A rule that raises one
 score and lowers the other is a per-case patch, not a rule.
+
+## Principle 8 — Adapt to the model server, not the other way round
+
+The tool must run on whatever model the deployer chooses (here Gemma 4 26B on
+vLLM or Ollama). Every step therefore makes the same simple call — system
+prompt + user prompt in, one JSON object out — and the client
+(`app/nl_to_sql/client.py`) adapts to the server instead of assuming one:
+- a rejected request field is changed and remembered (reasoning effort, JSON
+  mode stepping down `json_schema` → `json_object` → plain text, temperature,
+  `max_tokens` → `max_completion_tokens`, the system role, extra body);
+- thinking output in any common format (`<think>`, Gemma 4 thought channels,
+  a separate reasoning field) is stripped before parsing;
+- errors that don't name a field are raised, not guessed around; a context
+  overflow says how to fix it.
+Verified against a real server by sending settings it rejects on purpose
+(LM Studio: `json_object`, an invalid `reasoning_effort`) — both adapted on the
+first call. **Then run both evals on the new model**: compatibility is not
+quality.
 
 ## Small-model habits to design for
 
@@ -194,6 +241,9 @@ Seen repeatedly with Gemma-class models; each has a guard above.
 - Asks how many rows to show, or which period, despite defaults.
 - Offers optional filters nobody asked for.
 - Drops a phrase it cannot map instead of saying so.
+- Widens a correct filter with related values ("pending" + "failed").
+- Asks a measure question about something the user already named.
+- Recalls well-known facts (region members) inconsistently between runs.
 
 ## Checklist for a new build
 
@@ -215,10 +265,11 @@ Seen repeatedly with Gemma-class models; each has a guard above.
 |---|---|
 | Data profile | `backend/app/semantic/profile.py` |
 | Grounding, evidence rules, grain question, settled-question check | `backend/app/graph/grounding.py` |
+| Model-server adaptation, JSON extraction | `backend/app/nl_to_sql/client.py` |
 | SQL data checks | `backend/app/graph/sql_verify.py` |
 | Steps, backstops, routing | `backend/app/graph/nodes.py` |
 | Place resolution (longest match, uncertain compass districts) | `backend/app/semantic/geography.py`, `backend/app/nl_to_sql/pipeline.py` |
-| Code glossary and domain rules | `backend/GOVERNANCE.md` (§11) |
+| Code glossary, standard regions and domain rules | `backend/GOVERNANCE.md` (§11) |
 | Evals | `backend/scripts/hard_eval.py`, `backend/scripts/ambiguity_eval.py` |
 
 Not built yet: learning from user corrections (saving confirmed

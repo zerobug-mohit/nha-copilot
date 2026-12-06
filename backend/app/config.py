@@ -66,9 +66,13 @@ class Settings(BaseSettings):
     # Sent as `reasoning_effort` when set (e.g. "none" turns Gemma 4's thinking
     # off on LM Studio: ~3x faster). Empty = not sent (OpenAI GPT-4.1 rejects it).
     llm_reasoning_effort: str = ""
-    # Some open-model chat templates (e.g. older Gemma) have no system role:
+    # Some open-model chat templates (e.g. Gemma 3) have no system role:
     # set true to send the system prompt as the first part of the user turn.
+    # (Detected automatically when the server rejects the system role.)
     llm_merge_system_prompt: bool = False
+    # Extra JSON merged into every request body, for server-specific options,
+    # e.g. vLLM: {"chat_template_kwargs": {"enable_thinking": false}}
+    llm_extra_body: str = ""
 
     # LangGraph chat pipeline (POST /chat/stream)
     # clarify_confirm — when to show the "did I understand correctly?" step:

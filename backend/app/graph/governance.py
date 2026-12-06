@@ -152,5 +152,32 @@ def coded_values() -> str:
     return s11[i:].strip() if i != -1 else ""
 
 
+def regions() -> dict[str, dict]:
+    """The '**Standard regions' block of §11 → {normalised name or alias:
+    {"name", "states"}}. Region membership is a fact in the doc, not a guess."""
+    s11 = sections().get(11, "")
+    i = s11.find("**Standard regions")
+    if i == -1:
+        return {}
+    out: dict[str, dict] = {}
+    body = re.sub(r"\n\s+", " ", s11[i:])  # join wrapped list lines
+    for m in re.finditer(r"^- ([^(:\n]+?)\s*(?:\(also: ([^)]*)\))?:\s*([^\n]+)$", body, re.M):
+        name, aliases, states = m.group(1).strip(), m.group(2) or "", m.group(3)
+        entry = {"name": name, "states": [x.strip() for x in states.split(",") if x.strip()]}
+        for n in [name] + aliases.split(","):
+            key = _region_key(n)
+            if key:
+                out[key] = entry
+    return out
+
+
+def _region_key(name: str) -> str:
+    """'North-East', 'north eastern states', 'Northeast India' → 'northeast'."""
+    t = re.sub(r"[^a-z ]", " ", name.lower())
+    t = re.sub(r"\b(india|indian|states?|region|the|of|ke|mein|rajya)\b", " ", t)
+    t = re.sub(r"ern\b", "", t)  # eastern → east
+    return re.sub(r"\s+", "", t)
+
+
 def full_size_chars() -> int:
     return len(_load_governance())

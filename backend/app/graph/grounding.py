@@ -28,6 +28,7 @@ import logging
 import re
 from functools import lru_cache
 
+from app.graph import governance
 from app.graph.governance import coded_values
 from app.semantic import profile as P
 
@@ -396,7 +397,14 @@ def _ask_unverified(text: str, ambiguities: list, notes: list) -> None:
 
 
 def expand_region(place: str, llm) -> list[dict]:
-    """Focused call: the member states of a named region → [{label, places}]."""
+    """Member states of a named region → [{label, places}]. A region defined in
+    GOVERNANCE.md §11 ("Standard regions") is used as written; others come from a
+    focused model call (and are shown on the confirm card)."""
+    std = governance.regions().get(governance._region_key(place))
+    if std:
+        places = [p for p in (_resolve_place(s) for s in std["states"]) if p]
+        if places:
+            return [{"label": std["name"], "places": places}]
     try:
         out = llm.generate_json(_region_system(), f"PLACE: {place}", schema=REGION_SCHEMA, schema_name="region")
     except Exception:  # noqa: BLE001
@@ -602,18 +610,33 @@ def ground(question: str, clar_text: str, resolved: dict, llm, interpretation: d
     except Exception:  # noqa: BLE001 - grounding is an aid; never fatal
         logger.warning("grounding LLM call failed", exc_info=True)
         out = {}
-    # Deterministic glossary hits the model dropped are added back (they are exact).
+    # Deterministic evidence the model dropped is added back: glossary codes and
+    # exact / word-form stored values ("pending" = 'PENDING') are as strong as it gets.
     mapped = {str(c.get("text") or "").lower() for c in out.get("categories") or []}
     for phrase, hits in cands.items():
-        codes = [h for h in hits if h.how.startswith("code for")]
-        if codes and phrase.lower() not in mapped:
+        strong = ([h for h in hits if h.how.startswith("code for")]
+                  or [h for h in hits if h.how in ("exact", "word form")])
+        if strong and phrase.lower() not in mapped:
             out.setdefault("categories", []).append(
-                {"text": phrase, "column": f"{codes[0].table}.{codes[0].column}", "values": [codes[0].value]})
+                {"text": phrase, "column": f"{strong[0].table}.{strong[0].column}", "values": [strong[0].value]})
     n_states = len(state_list())
     filters, ambiguities, notes = verify(out, resolved_codes, n_states, cands, text)
-    if uncertain:  # "north east": region or the Delhi district? (needs no interpretation)
-        _place_complete(uncertain[0]["text"], filters, resolved_geo, ambiguities, llm, n_states,
-                        [c for u in uncertain for c in u["candidates"]])
+    if uncertain:  # "north east": region or the Delhi district? Decided here, not by the model.
+        u_text = uncertain[0]["text"]
+        wording = _region_or_district(question, u_text)
+        if wording != "region":
+            # Unless the user's words settle it, a place the model mapped to the
+            # region still gets the question (the district reading exists in the data).
+            words = set(P._norm(u_text).split())
+            filters = [f for f in filters
+                       if not (f["kind"] == "geography" and words & set(P._norm(f["mention"]).split()))]
+            if wording == "district":
+                places = [x for x in (_resolve_place(c) for u in uncertain for c in u["candidates"]) if x]
+                if places:
+                    filters.append(_geo_filter(u_text, places, "district"))
+            else:
+                _place_complete(u_text, filters, resolved_geo, ambiguities, llm, n_states,
+                                [c for u in uncertain for c in u["candidates"]])
     if interpretation.get("geography"):
         _place_complete(str(interpretation["geography"]), filters, resolved_geo, ambiguities, llm, n_states)
     _modifiers_covered(question, clar_text, filters, resolved, ambiguities, notes)
@@ -678,6 +701,22 @@ def _modifiers_covered(question: str, clar_text: str, filters: list[dict], resol
                 filters.extend(new)
                 continue
         _ask_unverified(mod, ambiguities, notes)
+
+
+_REGION_WORD_RE = re.compile(r"\b(states?|india|indian|region|regional|rajya|rajyon|pradesh)\b|राज्य|भारत", re.I)
+_DISTRICT_WORD_RE = re.compile(r"\b(district|districts|zila|jila|delhi)\b|जिला|ज़िला|दिल्ली", re.I)
+
+
+def _region_or_district(question: str, place: str) -> str | None:
+    """Does the user's wording settle a region/district name? Looks at the words
+    right after the place ("north east states", "north east district")."""
+    m = re.search(re.escape(place.lower()) + r"\W*((?:\w+\W*){0,2})", question.lower())
+    after = m.group(1) if m else ""
+    if _DISTRICT_WORD_RE.search(after) or re.search(r"\bdelhi\b|दिल्ली", question, re.I):
+        return "district"
+    if _REGION_WORD_RE.search(after):
+        return "region"
+    return None
 
 
 def _merge(filters: list[dict]) -> list[dict]:
@@ -756,6 +795,13 @@ _GRAIN_Q_RE = re.compile(r"\bunique\b|\bdistinct\b|\bindividual|\bonce\b|\b(reco
                          re.I)
 
 
+# Words that name something measurable in this data (any one is enough).
+MEASURABLE_RE = re.compile(
+    r"abha|health ?id|scan|pay|transaction|record|link|prescription|facilit|hospital|clinic|pharmac|"
+    r"professional|doctor|nurse|hpr|hfr|bridge|integrator|vendor|registr|regist|amount|payment|population|"
+    r"आभा|अभा|स्कैन|रिकॉर्ड|अस्पताल|डॉक्टर", re.I)
+_TOTAL_OPT_RE = re.compile(r"\btotal\b|\bsingle\b|\boverall\b|\baggregate|\bcombined\b|\bone number\b", re.I)
+_SPLIT_OPT_RE = re.compile(r"\bby\b|broken down|break ?down|\bper\b|\beach\b|-?wise\b|\bsplit\b", re.I)
 _COUNT_OPT_RE = re.compile(r"\bnumber\b|\bcount\b|\bhow many\b", re.I)
 _AMOUNT_OPT_RE = re.compile(r"\bamount\b|\bvalue\b|\bsum\b|\brupees?\b|₹", re.I)
 _OPTIONAL_FILTER_RE = re.compile(r"\bfilter\b|\brestrict|\bnarrow|\blimit (it )?to\b|\bonly\b", re.I)
@@ -779,13 +825,21 @@ def settled(amb: dict, text: str, grounding: dict | None, grain_from_data: bool)
       2. rows vs unique — the data decides whether that reading exists (grain_question).
       3. the meaning of a phrase grounding already matched to an exact stored value,
          when the user also said what is counted;
-      4. an offer to add a filter the user never mentioned ("all, or only government?")."""
+      4. an offer to add a filter the user never mentioned ("all, or only government?");
+      5. a measure question on "how many <thing the data names>" (and "number or amount?");
+      6. "broken down, or a single total?" on "how many" with no breakdown asked."""
     q = f"{amb.get('question', '')} " + " ".join(amb.get("options") or [])
     opts = amb.get("options") or []
     if _SHOW_HOW_MANY_RE.search(q) or (len(opts) >= 2 and all(_SHOW_OPTION_RE.search(o) for o in opts)):
         return "how many rows to show has a default"
     if _COUNT_RE.search(text) and _COUNT_OPT_RE.search(q) and _AMOUNT_OPT_RE.search(q):
         return "“how many” already asks for a count"
+    from app.graph.sql_verify import _BREAKDOWN_Q_RE, _COUNT_Q_RE
+    if (_COUNT_Q_RE.search(text) and not _BREAKDOWN_Q_RE.search(text) and _TOTAL_OPT_RE.search(q)
+            and _SPLIT_OPT_RE.search(q)):
+        return "“how many” with no breakdown asked is one total"
+    if amb.get("dimension") == "metric" and _COUNT_RE.search(text) and MEASURABLE_RE.search(text):
+        return "the user asked to count a thing the data names: the measure is settled"
     if _OPTIONAL_FILTER_RE.search(q) and _ALL_RE.search(q) and amb.get("dimension") != "metric":
         return "a filter the user didn't ask for has a default: none"
     if _GRAIN_Q_RE.search(q):

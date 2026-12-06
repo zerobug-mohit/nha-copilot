@@ -448,6 +448,14 @@ these EXACT values, they are NOT all spelled-out words):**
   label it, or map it inline with a `CASE` only if the user asked for named
   categories.
 
+**Standard regions (official groupings of states — used as written, never
+re-derived by the model):** `Region (also: other names): member states`.
+A region not listed here is expanded by the model and shown on the confirm card
+for the user to check; add it here to make its membership fixed.
+- North East (also: Northeast, North-East, North Eastern states, NE states, NER,
+  Purvottar, uttar purv): Arunachal Pradesh, Assam, Manipur, Meghalaya, Mizoram,
+  Nagaland, Sikkim, Tripura
+
 ---
 
 ## 12. Understand intent first — clarify whenever the ask is ambiguous
