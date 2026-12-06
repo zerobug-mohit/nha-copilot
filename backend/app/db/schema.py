@@ -57,6 +57,25 @@ def load_schemas(force: bool = False) -> dict[str, list[tuple[str, str]]]:
     return out
 
 
+def get_schema_text_for(keys: list[str]) -> str:
+    """Live column types for just the given table_map keys (graph SQL step).
+    Empty string if the schema hasn't been loaded."""
+    if not _cache:
+        return ""
+    s = get_settings()
+    lines = [
+        "## AUTHORITATIVE COLUMN TYPES (override any type stated above)",
+        "Real BigQuery types — quote STRING values, DATE('YYYY-MM-DD') for DATE "
+        "columns, wrap DATETIME columns with DATE(col) for day-level comparisons.",
+    ]
+    for key in dict.fromkeys(keys):
+        if key in _cache:
+            label = _TABLE_LABELS.get(key, key)
+            cols = ", ".join(f"{c} {t}" for c, t in _cache[key])
+            lines.append(f"### {label} — `{s.table_ref(key)}`\n{cols}")
+    return "\n".join(lines) if len(lines) > 2 else ""
+
+
 def get_schema_text() -> str:
     """Authoritative-types block for the system prompt. Empty string if not
     loaded (so offline tests build a prompt without hitting BigQuery)."""

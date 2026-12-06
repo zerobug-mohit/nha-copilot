@@ -47,3 +47,27 @@ def test_last_month_resolves():
     assert tr.status == "resolved"
     assert tr.start == date(2026, 5, 1)
     assert tr.end == date(2026, 6, 1)
+
+
+def test_hindi_state_names_resolve():
+    from app.nl_to_sql.pipeline import resolve_entities
+
+    geo = resolve_entities("बिहार में कितने ABHA बनाए गए?")["geography"]
+    assert [(g["name"], g["lgd_code"]) for g in geo] == [("Bihar", 10)]
+    two = {g["lgd_code"] for g in resolve_entities("आंध्र प्रदेश और उत्तर प्रदेश की तुलना")["geography"]}
+    assert two == {28, 9}
+
+
+def test_hindi_state_match_is_whole_word():
+    from app.nl_to_sql.pipeline import resolve_entities
+
+    # "असमान" (unequal) must not match "असम" (Assam)
+    assert resolve_entities("असमान वितरण वाले जिले")["geography"] == []
+
+
+def test_every_hindi_name_maps_to_a_real_state():
+    from app.semantic.geography import HINDI_STATE_NAMES, _norm, get_geography
+
+    g = get_geography()
+    g.load()
+    assert all(_norm(e) in g._state_by_name for e in HINDI_STATE_NAMES.values())

@@ -14,12 +14,12 @@ from slowapi.errors import RateLimitExceeded
 
 from app.auth.router import router as auth_router
 from app.chat.router import router as chat_router
+from app.chat.stream_router import router as chat_stream_router
 from app.config import get_settings
 from app.query_log.logger import init_db
 from app.query_log.router import router as query_log_router
 from app.rate_limit import limiter
 from app.explorer.router import router as explorer_router
-from app.pdfchat.router import router as pdfchat_router
 from app.report.router import router as report_router
 
 logging.basicConfig(level=logging.INFO)
@@ -42,10 +42,10 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(chat_router)
+app.include_router(chat_stream_router)
 app.include_router(query_log_router)
 app.include_router(report_router)
 app.include_router(explorer_router)
-app.include_router(pdfchat_router)
 
 
 @app.on_event("startup")
@@ -66,6 +66,20 @@ def _startup() -> None:
         logger.info("Loaded live schema for: %s", list(loaded.keys()))
     except Exception as exc:  # noqa: BLE001
         logger.warning("Schema preload skipped: %s", exc)
+    # Data profile (real values per column, used to ground questions): loaded from
+    # its cache file, or rebuilt from BigQuery (~30 s) in the background if stale.
+    import threading
+
+    def _warm_profile() -> None:
+        try:
+            from app.semantic.profile import get_profile
+
+            n = len(get_profile().get("tables", {}))
+            logger.info("Data profile ready for %d tables.", n)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Data profile preload skipped: %s", exc)
+
+    threading.Thread(target=_warm_profile, name="profile-warmup", daemon=True).start()
     logger.info("NHA Co-pilot backend ready.")
 
 

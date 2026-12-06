@@ -118,91 +118,111 @@ export async function fetchExplorer(token: string, force = false): Promise<Explo
   return res.json();
 }
 
-// ---- Chat with PDFs ----
-export interface LineBox {
-  text: string;
-  x0: number;
-  top: number;
-  x1: number;
-  bottom: number;
-}
-export interface PdfCitation {
-  n: number;
-  pdf_id: string;
-  pdf_name: string;
-  page: number; // 1-based
-  page_width: number; // PDF points
-  page_height: number;
-  bbox: { x0: number; top: number; x1: number; bottom: number };
-  lines: LineBox[];
-  snippet: string;
-  score: number;
-}
-export interface PdfChatResponse {
-  answer: string;
-  citations: PdfCitation[];
-  found: boolean;
-}
-export interface PdfDocument {
+// ---- Streaming chat (LangGraph pipeline, POST /chat/stream, Server-Sent Events) ----
+
+/** One progress update for a pipeline step (same id = same step, updated). */
+export interface StepEvent {
+  type: "step";
   id: string;
-  name: string;
-  pages: number;
+  label: string;
+  status: "running" | "done" | "error" | "waiting";
+  detail?: string;
+  items?: string[];
 }
 
-export async function fetchPdfDocuments(token: string): Promise<PdfDocument[]> {
-  const res = await fetch(url("/pdfchat/documents"), {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) throw new Error(`Documents failed (${res.status})`);
-  return (await res.json()).documents ?? [];
+export interface Interpretation {
+  metric?: string;
+  geography?: string;
+  period?: string;
+  breakdown?: string;
+  filters?: string;
+  restatement?: string;
+  /** How the user's words were matched to real data values ("north east" → 8 states). */
+  mappings?: string;
+  /** Words that were not found in the data (not used as filters). */
+  notes?: string;
 }
 
-export async function sendPdfMessage(token: string, message: string): Promise<PdfChatResponse> {
-  const res = await fetch(url("/pdfchat/message"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ message }),
-  });
-  if (!res.ok) throw new Error(`Request failed (${res.status}): ${await res.text()}`);
-  return res.json();
+export interface ClarifyPayload {
+  type: "clarify";
+  message?: string;
+  questions: { question: string; options: string[] }[];
+  interpretation?: Interpretation;
 }
 
-/** Fetch a PDF (auth-protected) as a blob object URL for the viewer. */
-export async function fetchPdfBlobUrl(token: string, pdfId: string): Promise<string> {
-  const res = await fetch(url(`/pdfchat/file/${pdfId}`), {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) throw new Error(`PDF fetch failed (${res.status})`);
-  return URL.createObjectURL(await res.blob());
+export interface ConfirmPayload {
+  type: "confirm";
+  interpretation: Interpretation;
+  restatement?: string;
 }
 
-/** Fetch a rendered page image (auth-protected) as a blob object URL. The image
- * is the same render the OCR boxes were measured against, so fractional highlight
- * coordinates align exactly. */
-export async function fetchPdfPageUrl(token: string, pdfId: string, page: number): Promise<string> {
-  const res = await fetch(url(`/pdfchat/page/${pdfId}/${page}`), {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) throw new Error(`Page render failed (${res.status})`);
-  return URL.createObjectURL(await res.blob());
+export interface StreamResult extends ChatResponse {
+  interpretation?: Interpretation;
+  plan?: { tables?: string[]; steps?: string[] };
 }
 
-export async function sendMessage(
+export type ClarifyAnswer = { answers: { question: string; answer: string }[]; note?: string };
+export type ConfirmAnswer = { confirmed: boolean; correction?: string };
+
+export type StreamEvent =
+  | { event: "session"; data: { session_id: string } }
+  | { event: "step"; data: StepEvent }
+  | { event: "clarify"; data: ClarifyPayload }
+  | { event: "confirm"; data: ConfirmPayload }
+  | { event: "result"; data: StreamResult }
+  | { event: "error"; data: { message: string } }
+  | { event: "done"; data: Record<string, never> };
+
+/** Start a turn ({message}) or answer a pause ({resume}); calls onEvent per SSE event. */
+export async function streamChat(
   token: string,
-  message: string,
-  sessionId: string | null
-): Promise<ChatResponse> {
-  const res = await fetch(url("/chat/message"), {
+  body: { message?: string; resume?: ClarifyAnswer | ConfirmAnswer; session_id: string | null },
+  onEvent: (e: StreamEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(url("/chat/stream"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
+      Accept: "text/event-stream",
     },
-    body: JSON.stringify({ message, session_id: sessionId }),
+    body: JSON.stringify(body),
+    signal,
   });
-  if (!res.ok) {
-    const detail = await res.text();
-    throw new Error(`Request failed (${res.status}): ${detail}`);
+  if (!res.ok || !res.body) {
+    throw new Error(`Request failed (${res.status}): ${await res.text()}`);
   }
-  return res.json();
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    let sep: number;
+    while ((sep = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      const parsed = parseSseBlock(block);
+      if (parsed) onEvent(parsed);
+    }
+  }
+}
+
+/** Parse one SSE block ("event: x\ndata: {...}"); null for comments/keep-alives. */
+export function parseSseBlock(block: string): StreamEvent | null {
+  let event = "message";
+  const data: string[] = [];
+  for (const line of block.split("\n")) {
+    if (!line || line.startsWith(":")) continue;
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+  }
+  if (!data.length) return null;
+  try {
+    return { event, data: JSON.parse(data.join("\n")) } as StreamEvent;
+  } catch {
+    return null;
+  }
 }

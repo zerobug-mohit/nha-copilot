@@ -1,14 +1,39 @@
 import { useState } from "react";
-import type { ChatResponse } from "../api";
+import type {
+  ChatResponse,
+  ClarifyAnswer,
+  ClarifyPayload,
+  ConfirmAnswer,
+  ConfirmPayload,
+  StepEvent,
+} from "../api";
 import Avatar from "./Avatar";
 import ChartView from "./ChartView";
+import ConfirmCard from "./ConfirmCard";
+import ProgressPanel from "./ProgressPanel";
 import ResultTable from "./ResultTable";
 import SqlViewer from "./SqlViewer";
 
+/** A pause in a streamed turn: clarifying questions or the confirm card. */
+export interface TurnPause {
+  clarify?: ClarifyPayload;
+  confirm?: ConfirmPayload;
+  answered?: string; // summary of the user's reply once answered/skipped
+}
+
+/** Live state of one streamed (LangGraph) turn. */
+export interface TurnState {
+  status: "running" | "paused" | "done" | "error";
+  steps: StepEvent[];
+  pauses: TurnPause[];
+}
+
 export interface ChatMessage {
+  id?: string; // set on streamed assistant turns (updated in place)
   sender: "user" | "assistant";
   text: string;
   data?: ChatResponse;
+  turn?: TurnState;
 }
 
 export default function MessageBubble({
@@ -17,6 +42,8 @@ export default function MessageBubble({
   query,
   onDrill,
   onQuickReply,
+  onClarify,
+  onConfirm,
   isEditing = false,
   editingText = "",
   onStartEdit,
@@ -29,6 +56,8 @@ export default function MessageBubble({
   query?: string;
   onDrill?: (value: string, dimension: string) => void;
   onQuickReply?: (text: string) => void;
+  onClarify?: (index: number, answer: ClarifyAnswer, summary: string) => void;
+  onConfirm?: (index: number, answer: ConfirmAnswer, summary: string) => void;
   isEditing?: boolean;
   editingText?: string;
   onStartEdit?: (index: number) => void;
@@ -102,6 +131,28 @@ export default function MessageBubble({
     );
   }
 
+  const turn = msg.turn;
+  // A streamed turn that hasn't produced a final result yet: progress + pauses only.
+  if (turn && !data) {
+    return (
+      <div className="flex justify-start gap-2 animate-in">
+        <Avatar live={turn.status === "running"} />
+        <div className="w-full max-w-[85%] rounded-lg rounded-tl-sm border border-line bg-surface px-4 py-3 shadow-soft">
+          <ProgressPanel steps={turn.steps} active={turn.status === "running" || turn.status === "paused"} />
+          {turn.steps.length === 0 && turn.status === "running" && (
+            <div className="shimmer-text text-[12px] font-medium">Starting…</div>
+          )}
+          <TurnPauses
+            pauses={turn.pauses}
+            onClarify={onClarify ? (a, sm) => onClarify(index, a, sm) : undefined}
+            onConfirm={onConfirm ? (a, sm) => onConfirm(index, a, sm) : undefined}
+          />
+          {msg.text && <div className="mt-1 whitespace-pre-wrap text-sm text-ink">{msg.text}</div>}
+        </div>
+      </div>
+    );
+  }
+
   const action = data?.action;
   const tone =
     action === "error"
@@ -132,18 +183,20 @@ export default function MessageBubble({
     <div className="flex justify-start gap-2 animate-in">
       <Avatar />
       <div className={`w-full max-w-[85%] rounded-lg rounded-tl-sm border px-4 py-3 shadow-soft ${tone}`}>
+        {turn && <ProgressPanel steps={turn.steps} active={false} />}
+        {turn && <TurnPauses pauses={turn.pauses} />}
         {badge && (
           <span className={`mb-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${badge.cls}`}>
             {badge.label}
           </span>
         )}
-        <div className="whitespace-pre-wrap text-sm text-ink">{msg.text}</div>
+        <div className={`whitespace-pre-wrap text-sm text-ink ${turn?.pauses.length ? "mt-2.5" : ""}`}>{msg.text}</div>
         {data?.analysis && (
           <AnalysisBlock analysis={data.analysis} />
         )}
         {action === "clarify" && onQuickReply && (
           data?.questions && data.questions.length > 0 ? (
-            <ClarifyForm questions={data.questions} onSubmit={onQuickReply} />
+            <ClarifyForm questions={data.questions} onSubmit={(_a, text) => onQuickReply(text)} />
           ) : data?.options && data.options.length > 0 ? (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {data.options.map((opt) => (
@@ -183,6 +236,63 @@ export default function MessageBubble({
         )}
         {data?.sql && <SqlViewer sql={data.sql} />}
       </div>
+    </div>
+  );
+}
+
+// Pauses inside a streamed turn: the open one is interactive, answered ones
+// collapse to a one-line summary of what the user replied.
+function TurnPauses({
+  pauses,
+  onClarify,
+  onConfirm,
+}: {
+  pauses: TurnPause[];
+  onClarify?: (answer: ClarifyAnswer, summary: string) => void;
+  onConfirm?: (answer: ConfirmAnswer, summary: string) => void;
+}) {
+  if (!pauses.length) return null;
+  return (
+    <div className="space-y-2">
+      {pauses.map((p, i) => {
+        if (p.answered !== undefined) {
+          return (
+            <div key={i} className="flex items-start gap-1.5 text-[12px] text-ink-muted">
+              <span className="font-medium text-ink-faint">{p.clarify ? "You answered:" : "You replied:"}</span>
+              <span className="text-ink">{p.answered}</span>
+            </div>
+          );
+        }
+        if (p.clarify) {
+          return (
+            <div key={i} className="rounded-lg border border-gold-border bg-gold-bg p-3">
+              <span className="mb-1 inline-block rounded bg-gold/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gold">
+                A few quick questions
+              </span>
+              {p.clarify.message && <div className="text-sm text-ink">{p.clarify.message}</div>}
+              {onClarify && (
+                <ClarifyForm
+                  questions={p.clarify.questions}
+                  onSubmit={(a) =>
+                    onClarify(a, [...a.answers.map((x) => x.answer), a.note].filter(Boolean).join(" · "))
+                  }
+                />
+              )}
+            </div>
+          );
+        }
+        if (p.confirm) {
+          return onConfirm ? (
+            <ConfirmCard
+              key={i}
+              interpretation={p.confirm.interpretation}
+              restatement={p.confirm.restatement}
+              onAnswer={onConfirm}
+            />
+          ) : null;
+        }
+        return null;
+      })}
     </div>
   );
 }
@@ -246,7 +356,7 @@ function ClarifyForm({
   onSubmit,
 }: {
   questions: { question: string; options: string[] }[];
-  onSubmit: (text: string) => void;
+  onSubmit: (answer: ClarifyAnswer, text: string) => void;
 }) {
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [extra, setExtra] = useState("");
@@ -255,12 +365,16 @@ function ClarifyForm({
   const canSubmit = allAnswered || extra.trim().length > 0;
 
   function submit() {
-    const parts = questions
-      .map((q, i) => (answers[i] ? `${q.question} ${answers[i]}` : null))
-      .filter(Boolean) as string[];
+    const structured: ClarifyAnswer = {
+      answers: questions
+        .map((q, i) => (answers[i] ? { question: q.question, answer: answers[i] } : null))
+        .filter(Boolean) as { question: string; answer: string }[],
+      note: extra.trim() || undefined,
+    };
+    const parts = structured.answers.map((a) => `${a.question} ${a.answer}`);
     if (extra.trim()) parts.push(extra.trim());
     const text = parts.join("; ");
-    if (text) onSubmit(text);
+    if (text) onSubmit(structured, text);
   }
 
   return (
@@ -303,7 +417,7 @@ function ClarifyForm({
           disabled={!canSubmit}
           className="shrink-0 rounded-full bg-brand px-4 py-1.5 text-[12px] font-semibold text-white transition hover:bg-brand-dark disabled:opacity-50"
         >
-          Get answer
+          Continue
         </button>
       </div>
     </div>

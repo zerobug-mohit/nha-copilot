@@ -94,5 +94,19 @@ origin matches exactly, and `VITE_API_BASE` has no trailing slash.
 
 ## Updating later
 - **Frontend:** push to `main` → the workflow redeploys Pages automatically.
-- **Backend:** `cd /opt/nha-copilot && sudo git pull && sudo systemctl restart nha-copilot`
-  (re-run pip install if requirements changed).
+- **Backend:**
+  ```bash
+  cd /opt/nha-copilot && sudo git pull
+  sudo backend/.venv/bin/pip install -r backend/requirements.txt   # when requirements changed
+  sudo cp deploy/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy   # when the Caddyfile changed
+  sudo chown -R nha:nha /opt/nha-copilot      # the service writes graph_state.sqlite and data_profile.json in backend/
+  sudo systemctl restart nha-copilot
+  curl -s http://127.0.0.1:8000/health
+  ```
+  The December 2026 release (LangGraph chat pipeline) needs all three: new
+  packages (`langgraph`, `langgraph-checkpoint-sqlite`), the streaming-aware
+  Caddyfile (without it the live progress arrives all at once), and the
+  ownership fix. Chat with PDFs was removed: its `PDF_*`, `OCR_*`, `VISION_*`
+  and `OPENAI_EMBEDDING_MODEL` lines in `/etc/nha-copilot/env` are now ignored
+  and can be deleted. The frontend and backend must be updated together — the
+  new chat UI uses `POST /chat/stream`.

@@ -9,16 +9,30 @@ query **ABDM (Ayushman Bharat Digital Mission) rollout data** in plain English �
 health facility (HFR) and professional (HPR) registration, ABHA (health ID)
 creation, health-record linking, and digital-transaction adoption (Scan & Share,
 Scan & Pay) across facilities, bridges, states and districts. Data layer is
-**Google BigQuery**; the LLM is **OpenAI**.
+**Google BigQuery**; the LLM is **OpenAI** or any OpenAI-compatible server
+(vLLM / LM Studio / Ollama — e.g. Gemma), set via `OPENAI_BASE_URL`.
 
 ```
-Browser (React) ──HTTPS──▶ FastAPI backend ──read-only SQL──▶ BigQuery
+Browser (React) ──HTTPS / SSE──▶ FastAPI backend ──read-only SQL──▶ BigQuery
                               │  auth / RBAC
-                              │  NL-to-SQL (GOVERNANCE.md + OpenAI)
+                              │  LangGraph pipeline: understand → clarify → confirm
+                              │    → plan → SQL → check (dry run) → run → analyse
                               │  SQL safety (SELECT-only, PII, sqlglot)
                               │  semantic (LGD geography, time)
                               └  query log (SQLite)
 ```
+
+## Chat pipeline and clarification engine
+Questions run through a step-by-step **LangGraph** pipeline (`POST /chat/stream`):
+the co-pilot first works out what you mean, asks clarifying questions when the
+question is ambiguous, confirms its understanding with you ("Did I understand
+correctly?"), then plans, writes and checks the SQL, showing each step live in
+the UI. Each step gets only the parts of `GOVERNANCE.md` it needs, so smaller
+self-hosted models stay accurate. Full guide, configuration and deployment
+requirements (streaming must not be buffered by the proxy):
+**[`docs/langgraph-pipeline.md`](docs/langgraph-pipeline.md)**. Why it asks only when it
+should and how that is measured:
+**[`docs/intelligence-playbook.md`](docs/intelligence-playbook.md)**.
 
 ## Safety model (three independent layers)
 1. **System prompt** (`backend/GOVERNANCE.md`) — instructs the LLM to emit only a single `SELECT`.
@@ -74,7 +88,8 @@ prompt). In brief:
 - A BigQuery dataset holding the nine tables above and a service-account JSON key
   with read-only access. Load the CSVs with an **explicit schema** (all ID/code
   columns as STRING) — do not use CSV autodetect.
-- An OpenAI API key.
+- An OpenAI API key — or an OpenAI-compatible model server (vLLM, LM Studio,
+  Ollama); see `OPENAI_BASE_URL` in `backend/.env.example`.
 
 ## Setup
 
@@ -108,7 +123,9 @@ For a **production build** (self-hosting), copy `.env.example` to `.env`, set
 | Endpoint | Method | Notes |
 |---|---|---|
 | `/auth/login` | POST | issues JWT |
-| `/chat/message` | POST | main chat turn (rate-limited 60/min) |
+| `/chat/stream` | POST | main chat turn — LangGraph pipeline, Server-Sent Events, clarify/confirm pauses (60/min) |
+| `/chat/stream/session/{id}` | GET | graph session history + pending pause |
+| `/chat/message` | POST | original single-prompt chat turn (kept for compatibility, 60/min) |
 | `/chat/session/{id}` | GET | session history |
 | `/report/weekly` | GET | weekly ABDM report payload |
 | `/explorer` | GET | proactive insight cards |
@@ -117,13 +134,14 @@ For a **production build** (self-hosting), copy `.env.example` to `.env`, set
 
 ## Tests
 ```bash
-cd backend  && ./.venv/Scripts/python.exe -m pytest -q     # safety, RBAC, semantic, pipeline
-cd frontend && npm test                                    # chart-decision engine
+cd backend  && ./.venv/Scripts/python.exe -m pytest -q     # safety, RBAC, semantic, pipeline, graph
+cd frontend && npm test                                    # chart engine, streaming parser
 ```
 A live eval harness (hits OpenAI + BigQuery) covers routing, coded values,
 joins, dates, geography, language mirroring, and numeric accuracy vs BigQuery:
 ```bash
-cd backend && ./.venv/Scripts/python.exe scripts/eval_model.py
+cd backend && ./.venv/Scripts/python.exe scripts/eval_model.py                    # original pipeline
+cd backend && ./.venv/Scripts/python.exe scripts/eval_model.py --pipeline graph   # LangGraph pipeline
 ```
 
 ## Deployment

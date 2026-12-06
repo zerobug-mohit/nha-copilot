@@ -43,13 +43,44 @@ class Settings(BaseSettings):
     google_application_credentials: str = ""
     bq_max_bytes_billed: int = 2_147_483_648  # 2 GB
 
-    # OpenAI
+    # LLM (any OpenAI-compatible endpoint). Leave OPENAI_BASE_URL empty for
+    # OpenAI itself; point it at vLLM / LM Studio / Ollama to run an open model,
+    # e.g. OPENAI_BASE_URL=http://localhost:1234/v1 with OPENAI_MODEL=gemma-...
+    # (most local servers accept any non-empty OPENAI_API_KEY).
     openai_api_key: str = ""
+    openai_base_url: str = ""
     openai_model: str = "gpt-4.1"
-    openai_embedding_model: str = "text-embedding-3-small"
     # A (typically stronger) model for the Explorer's idea generation. Falls back
     # to openai_model when unset. e.g. "gpt-4.1" or a reasoning model.
     openai_explorer_model: str = ""
+    # How to ask the model for JSON:
+    #   auto        — json_object on OpenAI; json_schema (when the call supplies a
+    #                 schema) or plain text + extraction on other endpoints
+    #   json_object — response_format={"type":"json_object"} (OpenAI, vLLM)
+    #   json_schema — structured outputs with the call's schema (LM Studio, vLLM)
+    #   none        — plain text; the JSON is extracted from the reply
+    llm_json_mode: str = "auto"
+    llm_temperature: float = 0.1
+    llm_max_tokens: int = 0  # 0 = server default
+    llm_timeout_seconds: float = 180.0
+    # Sent as `reasoning_effort` when set (e.g. "none" turns Gemma 4's thinking
+    # off on LM Studio: ~3x faster). Empty = not sent (OpenAI GPT-4.1 rejects it).
+    llm_reasoning_effort: str = ""
+    # Some open-model chat templates (e.g. older Gemma) have no system role:
+    # set true to send the system prompt as the first part of the user turn.
+    llm_merge_system_prompt: bool = False
+
+    # LangGraph chat pipeline (POST /chat/stream)
+    # clarify_confirm — when to show the "did I understand correctly?" step:
+    #   always (default) | when_clarified (only after clarifying questions) | never
+    clarify_confirm: str = "always"
+    clarify_max_rounds: int = 2  # rounds of clarifying questions before confirming
+    sql_max_attempts: int = 3  # SQL write -> check/run -> repair attempts
+    # SQLite file holding paused/finished conversation state (relative to backend/).
+    graph_checkpoint_db: str = "graph_state.sqlite"
+    # Data profile (real values/date ranges read from BigQuery; see app/semantic/profile.py)
+    data_profile_path: str = "data_profile.json"
+    data_profile_max_age_hours: float = 24.0
 
     # Auth
     jwt_secret: str = "change-me-to-a-long-random-string"
@@ -65,34 +96,6 @@ class Settings(BaseSettings):
     # Folder holding lgd_master.xlsx (geography). Bundled in backend/reference
     # so a fresh clone is self-contained. Resolved relative to backend/.
     reference_data_dir: str = "reference"
-    # Chat-with-PDFs source: "local" (a folder on disk) or "drive" (a Google Drive
-    # folder). Drive uses the same GOOGLE_CREDENTIALS_JSON service account; share
-    # the Drive folder with that service account's email and set pdf_drive_folder_id.
-    pdf_source: str = "local"
-    pdf_drive_folder_id: str = ""
-    # Local source folder (used when pdf_source=local). Resolved relative to backend/.
-    pdf_dir: str = "pdfs"
-    # Where the built PDF index (chunks + embeddings) is cached.
-    pdf_index_dir: str = "pdf_index"
-    # OCR (for scanned/image PDFs with no text layer).
-    # ocr_engine: which backend renders text from page images:
-    #   "tesseract" (default) — local binary, no cloud/billing, works offline.
-    #   "vision"    — Google Cloud Vision (DOCUMENT_TEXT_DETECTION); needs the
-    #                 Vision API enabled + billing on GCP_PROJECT and valid
-    #                 GOOGLE_APPLICATION_CREDENTIALS. Better on noisy scans, no
-    #                 binary to install (ideal for the GCP deployment).
-    #   "auto"      — use Vision if it is importable and credentials look present,
-    #                 else fall back to tesseract.
-    # If the chosen engine is unavailable at runtime it falls back gracefully
-    # (vision -> tesseract -> none) so ingestion never hard-fails.
-    ocr_engine: str = "tesseract"
-    # Tesseract binary path — if empty, common locations + PATH are auto-detected.
-    tesseract_cmd: str = ""
-    # DPI used to render pages before OCR (both engines). Trades speed vs accuracy.
-    ocr_dpi: int = 220
-    # Optional BCP-47 language hints for Vision, comma-separated (e.g. "en,hi").
-    # Empty lets Vision auto-detect.
-    vision_language_hints: str = ""
 
     # ----- derived helpers -----
     @property
@@ -109,14 +112,6 @@ class Settings(BaseSettings):
     def _resolve(self, raw: str) -> Path:
         p = Path(raw)
         return p if p.is_absolute() else (BACKEND_DIR / p).resolve()
-
-    @property
-    def pdf_dir_path(self) -> Path:
-        return self._resolve(self.pdf_dir)
-
-    @property
-    def pdf_index_path(self) -> Path:
-        return self._resolve(self.pdf_index_dir)
 
     # Maps the GOVERNANCE.md placeholder keys to the configured table names. The keys
     # here match the {..._TABLE} placeholders substituted in prompt_builder.

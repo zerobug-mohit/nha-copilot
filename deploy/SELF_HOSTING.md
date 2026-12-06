@@ -63,7 +63,6 @@ give commands for both.
 | Python + pip | backend host | **3.11+** (tested on 3.13) |
 | Node.js + npm | build machine only (to build the frontend) | **20+** |
 | A web server | frontend host | nginx, IIS, or Docker |
-| Tesseract OCR *(optional)* | backend host | only if using "Chat with PDFs" on scanned PDFs |
 
 **Accounts / secrets you must have ready**
 
@@ -172,15 +171,7 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 - Reference data (`lgd_master.xlsx`) is bundled in `backend/reference/`, so no
   extra download is needed.
 
-### 4.4 (Optional) "Chat with PDFs"
-
-Skip unless you use this feature.
-- Put PDFs in `backend/pdfs/` and set `PDF_SOURCE=local` (default).
-- For **scanned/image** PDFs, install the **Tesseract OCR** binary on the host
-  (`sudo apt-get install tesseract-ocr` on Debian/Ubuntu; on Windows install it
-  and set `TESSERACT_CMD` to `tesseract.exe`'s path).
-
-### 4.5 Smoke-test the connection
+### 4.4 Smoke-test the connection
 
 Confirm BigQuery credentials and read-only enforcement work before going further:
 
@@ -193,7 +184,7 @@ python scripts/smoke_bq.py
 
 You can also run the test suite: `pytest -q`.
 
-### 4.6 Start it (foreground, to confirm it runs)
+### 4.5 Start it (foreground, to confirm it runs)
 
 ```bash
 # Linux:

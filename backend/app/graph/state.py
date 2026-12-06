@@ -1,0 +1,79 @@
+"""State carried through the LangGraph chat pipeline.
+
+One graph thread == one chat session. `history` and `session_context` persist
+across turns (saved by the checkpointer); every other key is per-turn and is
+reset by TURN_DEFAULTS when a new question starts.
+"""
+from __future__ import annotations
+
+from typing import Any, TypedDict
+
+
+class GraphState(TypedDict, total=False):
+    # ---- persistent across turns (per session/thread) ----
+    history: list[dict[str, Any]]  # [{role: user|assistant, content}]
+    session_context: dict[str, Any]  # confirmed geography / period
+
+    # ---- per-turn input ----
+    question: str
+    role: str
+    username: str
+    session_id: str
+    mode: str  # "interactive" (chat UI) | "auto" (no pauses, e.g. Explorer)
+    today: str | None  # ISO date override (tests)
+
+    # ---- understanding & clarification ----
+    resolved: dict[str, Any]  # geography/period from the semantic layer
+    intent: str  # data | chat | out_of_scope
+    message: str
+    examples: list[str]
+    interpretation: dict[str, Any]
+    ambiguities: list[dict[str, Any]]
+    clarifications: list[dict[str, str]]  # [{question, answer}]
+    clarify_rounds: int
+    grounding: dict[str, Any]  # phrases mapped to verified real values (filters/notes)
+    confirmed: bool
+
+    # ---- planning & SQL ----
+    plan: dict[str, Any]
+    sql: str
+    answer_template: str
+    chart_hint: dict[str, Any] | None
+    attempts: int
+    sql_error: str | None
+    error_kind: str | None  # repairable | fatal | rbac | empty
+    empty_sql: str | None  # SQL that returned 0 rows (asked to re-check once)
+    diagnosis: list[str]  # which WHERE conditions matched nothing (empty results)
+    caveats: list[str]  # data-coverage notes added to the answer (e.g. a lossy join)
+
+    # ---- results ----
+    columns: list[str]
+    rows: list[dict[str, Any]]
+    result: dict[str, Any]  # final payload sent to the UI
+
+
+TURN_DEFAULTS: dict[str, Any] = {
+    "resolved": {},
+    "intent": "",
+    "message": "",
+    "examples": [],
+    "interpretation": {},
+    "ambiguities": [],
+    "clarifications": [],
+    "clarify_rounds": 0,
+    "grounding": {},
+    "confirmed": False,
+    "plan": {},
+    "sql": "",
+    "answer_template": "",
+    "chart_hint": None,
+    "attempts": 0,
+    "sql_error": None,
+    "error_kind": None,
+    "empty_sql": None,
+    "diagnosis": [],
+    "caveats": [],
+    "columns": [],
+    "rows": [],
+    "result": {},
+}
