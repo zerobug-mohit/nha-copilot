@@ -186,7 +186,7 @@ def test_write_statement_is_blocked_without_retry(env):
     bad = {"sql": "DELETE FROM `p.d.scan_and_share` WHERE 1=1", "answer_template": ""}
     llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [bad]})
     set_llm_client(llm)
-    run("delete stuff")
+    run("delete the Scan & Share data")
     ev = run(resume={"confirmed": True})
     assert last(ev, "result")["action"] == "error"
     assert len(llm.prompts_for("sql")) == 1
@@ -197,7 +197,7 @@ def test_rbac_blocks_viewer_district_query(env):
     sql = {"sql": "SELECT district_name, SUM(counts) AS n FROM `p.d.scan_and_share` GROUP BY district_name",
            "answer_template": ""}
     set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [sql]}))
-    run("by district", role="viewer")
+    run("Scan & Share by district", role="viewer")
     ev = run(resume={"confirmed": True}, role="viewer")
     res = last(ev, "result")
     assert res["action"] == "out_of_scope" and "state" in res["message"].lower()
@@ -210,7 +210,7 @@ def test_empty_result_rechecked_once_then_answered(env, monkeypatch):
     monkeypatch.setattr(nodes, "get_bigquery_client", lambda: bq)
     llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
     set_llm_client(llm)
-    run("q")
+    run("Scan & Share in Bihar")
     ev = run(resume={"confirmed": True})
     res = last(ev, "result")
     assert res["action"] == "answer" and res["rows"] == []
@@ -364,3 +364,13 @@ def test_grounded_filters_reach_sql_and_confirm_card(env):
     sql_prompt = llm.prompts_for("sql")[-1]
     assert "GROUNDED FILTERS" in sql_prompt and "state_code IN (11, 12, 13, 14, 15, 16, 17, 18)" in sql_prompt
     assert "state_code IN (11" in llm.prompts_for("plan")[-1]
+
+
+def test_question_naming_nothing_measurable_asks_which_measure(env):
+    set_llm_client(ScriptedLLM({"understanding": [understanding()]}))  # the model asked nothing
+    cl = last(run("Show me the usage in Bihar"), "clarify")
+    assert cl and cl["questions"][0]["question"] == "Which measure should I use?"
+    assert "Scan & Share transactions" in cl["questions"][0]["options"]
+    # A question that names a measure stays quiet.
+    set_llm_client(ScriptedLLM({"understanding": [understanding()]}))
+    assert last(run("ABHA created in Bihar", session_id="s2"), "clarify") is None

@@ -100,8 +100,11 @@ every choice. Then it asks only when the data leaves it unsure:
 - a value that doesn't exist → "Did you mean …?" with the closest real values;
 - a place that is both a region and a district ("north east" is also a Delhi
   district) → "the region or the district?";
-- a place the model skipped → a focused "which states make up X?" call;
-  disputed membership → the user picks a definition;
+- a place the model skipped → its member states, from `GOVERNANCE.md` §11
+  "Standard regions" when listed there, else a focused "which states make up
+  X?" call; disputed membership → the user picks a definition;
+- a new question that names nothing measurable ("show me the usage in Bihar")
+  → "which measure?";
 - a count over a table whose rows repeat an entity (link rows vs distinct
   facilities, read from the profile) → "every link, or each facility once?",
   unless the user already said which.
@@ -117,9 +120,13 @@ under **Matched to data**, so the user can correct them.
 - a date filter on a question that names no time is removed;
 - in an aggregate query, every joined table that isn't the measure source must
   be unique on its join keys (checked once per table/keys and cached);
-- every grounded filter must be applied (if the chosen table can't hold it,
-  the plan gets the table that can), and a categorical filter that neither the
-  grounding nor the user's words support is removed;
+- every grounded filter must be applied exactly (if the chosen table can't
+  hold it, the plan gets the table that can) and not widened with other values,
+  and a categorical filter that neither the grounding nor the user's words
+  support is removed;
+- `COUNT(*)` on a table whose rows are already aggregates is replaced by the
+  measure the governance names (`SUM(facility_count)`);
+- "how many …?" with no breakdown asked returns one total, not `GROUP BY` rows;
 - an inner join that keeps few of the driving table's keys is repaired when it
   only fetches columns the table already has (e.g. a facility name), and noted
   in the answer when it is needed;
@@ -169,8 +176,9 @@ still understood in context.
 | `OPENAI_BASE_URL` | *(empty = OpenAI)* | Any OpenAI-compatible server: vLLM, LM Studio, Ollama |
 | `OPENAI_MODEL` | `gpt-4.1` | Model id as the server names it |
 | `LLM_JSON_MODE` | `auto` | `json_object` (OpenAI/vLLM), `json_schema` (LM Studio/vLLM structured outputs), `none` (plain text + extraction) |
-| `LLM_MERGE_SYSTEM_PROMPT` | `false` | `true` if the chat template has no system role |
-| `LLM_REASONING_EFFORT` | *(not sent)* | e.g. `none` turns Gemma 4's thinking off (about 3x faster on LM Studio). Leave empty for GPT-4.1, which rejects it |
+| `LLM_MERGE_SYSTEM_PROMPT` | `false` | `true` if the chat template has no system role (also detected automatically) |
+| `LLM_REASONING_EFFORT` | *(not sent)* | e.g. `none` keeps Gemma 4's thinking off on LM Studio (thinking is ~8x slower and not needed). Dropped automatically if the server rejects it |
+| `LLM_EXTRA_BODY` | *(empty)* | JSON merged into every request for server-specific options, e.g. vLLM `{"chat_template_kwargs": {...}}` |
 | `LLM_TEMPERATURE` / `LLM_MAX_TOKENS` / `LLM_TIMEOUT_SECONDS` | `0.1` / server default / `180` | Generation settings |
 | `CLARIFY_CONFIRM` | `always` | `always`, `when_clarified` (only after questions were asked), or `never` |
 | `CLARIFY_MAX_ROUNDS` | `2` | Rounds of clarifying questions before confirming |
@@ -180,8 +188,52 @@ still understood in context.
 | `DATA_PROFILE_MAX_AGE_HOURS` | `24` | Rebuild the profile after this many hours |
 
 The JSON handling tolerates small-model habits: it extracts JSON from prose,
-code fences and `<think>` blocks, removes trailing commas, and retries once with
-a stricter instruction.
+code fences, `<think>` blocks and Gemma 4 thought channels
+(`<|channel>thought … <channel|>`), removes trailing commas, and retries once
+with a stricter instruction.
+
+**Servers differ in which request fields they accept; the client adapts.** When
+the server rejects a field (HTTP 400/422 naming it), the client changes the
+request, retries, and remembers it for later calls (logged once as a warning):
+
+| Rejected | What the client does |
+|---|---|
+| `reasoning_effort` | stops sending it |
+| `response_format` | steps down: `json_schema` → `json_object` → plain text + extraction |
+| `temperature` | stops sending it (OpenAI o-series / GPT-5, detected up front too) |
+| `max_tokens` | sends `max_completion_tokens` instead |
+| system role | merges the system prompt into the user turn (Gemma 3 templates) |
+| `LLM_EXTRA_BODY` fields | stops sending them |
+
+A context-window error is not retried: it fails with "serve the model with a
+larger context". Errors that don't name a field (wrong model id, auth) are
+raised as they are.
+
+### Running on Gemma 4 (26B and its family)
+
+The pipeline was built and evaluated on Gemma 4 E4B, the smallest of the family
+(results in [`intelligence-playbook.md`](intelligence-playbook.md)); the 26B
+(a mixture-of-experts model with about 4B active parameters, so similar speed per token) and
+31B use the same chat format and the same client paths.
+
+| Server | Settings |
+|---|---|
+| **vLLM** | `OPENAI_BASE_URL=http://<host>:8000/v1`, `OPENAI_MODEL=<served model name>`, `OPENAI_API_KEY=<anything>`. Start vLLM with `--max-model-len 16384` or more. `LLM_JSON_MODE=auto` uses vLLM's structured outputs (`json_schema`). |
+| **Ollama** | `OPENAI_BASE_URL=http://<host>:11434/v1`, `OPENAI_MODEL=<tag, e.g. gemma4:26b>`. Set the context to at least 16k (`OLLAMA_CONTEXT_LENGTH=16384` or `num_ctx`); Ollama's default is smaller and the SQL prompts would be cut off. |
+| **LM Studio** | `OPENAI_BASE_URL=http://<host>:1234/v1`, load with `-c 16384`, `LLM_REASONING_EFFORT=none`. |
+
+- **Keep thinking off.** Gemma 4 thinks only when its system prompt starts with
+  a `<|think|>` token, which this tool never sends. If your server's template
+  turns thinking on anyway, switch it off there (e.g. via `LLM_EXTRA_BODY`
+  with the template option your server documents). Thought output does not
+  break parsing, but it makes each of the 4–6 model calls per question several
+  times slower.
+- **Leave `LLM_TEMPERATURE` at `0.1`.** Gemma's general-purpose sampling
+  suggestion (1.0) is for open-ended chat; this tool needs repeatable JSON.
+- **System role:** Gemma 4 supports it natively. A Gemma 3 template that
+  rejects it is detected and handled automatically.
+- **After switching models, run both evals** against the new server:
+  `scripts/hard_eval.py` and `scripts/ambiguity_eval.py`.
 
 ## Deployment requirements
 

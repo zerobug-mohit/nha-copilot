@@ -326,10 +326,22 @@ def coverage_check(sql: str, grounding: dict | None) -> tuple[str | None, list[s
             if any(f["values"][0] in p for p in likes):
                 continue
         missing.append(f"- {f['mention']}: {f['sql']}")
+    # A grounded filter must not be widened: on a grounded column, every value
+    # compared must be one of the grounded values ("pending" ≠ PENDING + FAIL).
+    allowed: dict[str, set[str]] = {}
+    for f in filters:
+        if f["kind"] == "value":
+            for a in f.get("alts") or [{"column": f["column"], "values": f["values"]}]:
+                allowed.setdefault(a["column"], set()).update(v.upper() for v in a["values"])
+    for col, ok in allowed.items():
+        extra = sorted(strs.get(col, set()) - ok)
+        if extra and strs.get(col, set()) & ok:
+            missing.append(f"- {col}: use exactly {', '.join(repr(v) for v in sorted(ok))} — remove "
+                           f"{', '.join(repr(v) for v in extra)} (the user did not ask for them)")
     if not missing:
         return None, []
-    msg = ("THE QUERY IGNORES FILTERS THAT WERE VERIFIED FOR THIS QUESTION — apply each (they override "
-           "any other reading of the question):\n" + "\n".join(missing))
+    msg = ("THE QUERY DOES NOT MATCH THE FILTERS VERIFIED FOR THIS QUESTION — apply each exactly (they "
+           "override any other reading of the question):\n" + "\n".join(missing))
     if add_tables:
         msg += ("\nNone of the tables you used has the column for a filter above; query a table that has "
                 f"it: {', '.join(t for t in add_tables if t)}.")
@@ -485,3 +497,29 @@ def measure_check(sql: str) -> str | None:
                         f"events. Use SUM({measures[0]}) for the number (COUNT(DISTINCT <id>) only when the "
                         f"question counts distinct facilities/entities).")
     return None
+
+
+_COUNT_Q_RE = re.compile(r"\bhow many\b|\bhow much\b|\bnumber of\b|\btotal\b|\bcount\b|kitne|kitni|kitna|"
+                         r"कितने|कितनी|कितना|कुल|संख्या", re.I)
+_BREAKDOWN_Q_RE = re.compile(
+    r"\bby\b|\bper\b|\beach\b|\bevery\b|-?wise\b|\bwhich\b|\btop\b|\bmost\b|\bleast\b|\bhighest\b|\blowest\b|"
+    r"\bbest\b|\bworst\b|\brank|break ?down|\bsplit\b|distribution|\bacross\b|compar|\bvs\.?\b|versus|trend|"
+    r"over time|daily|weekly|monthly|quarterly|yearly|annually|\blist\b|\beach\b|\bhar\b|pratyek|alag|"
+    r"हर|प्रति|प्रत्येक|अलग|वार", re.I)
+
+
+def breakdown_check(sql: str, question: str, clar_text: str = "") -> str | None:
+    """'How many …?' with no breakdown asked is ONE total: a GROUP BY the user
+    didn't ask for splits the answer into rows (same idea as an invented period)."""
+    text = f"{question} {clar_text}"
+    if not _COUNT_Q_RE.search(question) or _BREAKDOWN_Q_RE.search(text):
+        return None
+    stmt = _parse(sql)
+    if stmt is None:
+        return None
+    top = stmt if isinstance(stmt, exp.Select) else stmt.find(exp.Select)
+    if top is None or not top.args.get("group"):
+        return None
+    return ("INVENTED BREAKDOWN: the user asked for one total (no 'by', 'per', 'each' or ranking), but the "
+            "query groups the result into rows. Remove GROUP BY and the grouping columns; return a single "
+            "total that keeps every filter (all the requested states/values together).")

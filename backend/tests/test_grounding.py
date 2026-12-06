@@ -123,8 +123,9 @@ def test_same_phrase_in_two_columns_merges_into_one_filter():
 # ---------------------------------------------------------------- ground()
 def test_place_the_model_missed_is_expanded_by_a_focused_call():
     llm = LLM(grounding=_empty(), region={"variants": [{"label": "NE Council states", "states": NE}]})
-    g = G.ground("how many abha ids are made in north east?", "", {"geography": []}, llm,
-                 {"geography": "North East"})
+    # A region NOT defined in GOVERNANCE.md §11 is expanded by a focused model call.
+    g = G.ground("how many abha ids are made in the hill states of the east?", "", {"geography": []}, llm,
+                 {"geography": "hill states of the east"})
     assert g["filters"][0]["codes"] == list(range(11, 19))
     assert [n for n, _ in llm.calls] == ["grounding", "region"]
 
@@ -328,3 +329,39 @@ def test_interpretation_that_cannot_hold_a_grounded_value_is_challenged():
     msg = G.interpretation_conflict("Number of registered health professionals (pharmacists)", g, words)
     assert msg and "facility_registry" in msg and "facility_type_name = 'Pharmacy'" in msg
     assert G.interpretation_conflict("Number of pharmacy facilities", g, words) is None
+
+
+def test_standard_region_comes_from_governance_not_the_model():
+    class NoLLM:
+        def generate_json(self, *a, **k):
+            raise AssertionError("a governance-defined region must not ask the model")
+    for name in ("north east", "North-East states", "northeast india", "NE states"):
+        v = G.expand_region(name, NoLLM())
+        assert v[0]["label"] == "North East" and len(v[0]["places"]) == 8
+    assert {p["name"] for p in G.expand_region("north east", NoLLM())[0]["places"]} >= {"Sikkim", "Assam"}
+
+
+def test_count_of_a_named_thing_settles_the_measure():
+    q = {"question": "ABHA IDs created by facilities, or by health professionals?",
+         "options": ["Facilities", "Health professionals"], "dimension": "metric"}
+    assert G.settled(q, "how many abha ids are made in north east?", None, False)
+    top = {"question": "What metric defines 'top'?", "options": ["Scan & Share", "ABHA"], "dimension": "metric"}
+    assert G.settled(top, "Show me the top facilities", None, False) is None   # no count: keep
+
+
+def test_region_or_district_is_asked_even_when_the_model_picked_the_region():
+    unc = {"geography": [], "uncertain_geography": [{"text": "North East", "candidates": ["North East, Delhi"]}]}
+    model_says_region = _empty() | {"places": [{"text": "north east", "states": NE}]}
+    g = G.ground("How many ABHA IDs were created in north east?", "", unc, LLM(grounding=model_says_region))
+    assert g["ambiguities"] and "region or the district" in g["ambiguities"][0]["question"]
+    assert not [f for f in g["filters"] if f["kind"] == "geography"]
+    # The user's own words settle it: no question.
+    g = G.ground("north east states mein kitne ABHA bane?", "", unc, LLM(grounding=model_says_region))
+    assert not g["ambiguities"] and g["filters"][0]["codes"] == list(range(11, 19))
+
+
+def test_how_many_without_breakdown_settles_total_versus_split():
+    q = {"question": "Should I aggregate by facility or show a single state-level total?",
+         "options": ["By facility", "Single total"], "dimension": "breakdown"}
+    assert G.settled(q, "How many prescriptions were linked in Andhra Pradesh?", None, False)
+    assert G.settled(q, "How many prescriptions per district in Andhra Pradesh?", None, False) is None

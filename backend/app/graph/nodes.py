@@ -244,6 +244,16 @@ def understand(state: GraphState) -> dict:
         ambiguities = kept
     if gq and not any(a["dimension"] == "metric" for a in ambiguities):
         ambiguities.insert(0, gq)
+    # Backstop: a new question that names nothing measurable ("show me the usage
+    # in Bihar") must ask which measure — when no table is identifiable from its
+    # words and nothing in it was matched to a stored value.
+    if (intent == "data" and rounds == 0 and not state.get("history")
+            and not any(a["dimension"] == "metric" for a in ambiguities)
+            and not grounding_mod.MEASURABLE_RE.search(question)
+            and not any(f.get("kind") in ("value", "name")
+                        for f in (state.get("grounding") or {}).get("filters") or [])):
+        ambiguities.insert(0, {"question": "Which measure should I use?", "options": list(_MEASURE_OPTIONS),
+                               "dimension": "metric"})
     # Deterministic backstop: an ambiguous place name is always asked (first round).
     if resolved.get("ambiguous_geography") and rounds == 0:
         alts = sorted({f"{g['name']}, {g['state_name']}" for g in resolved.get("geography", [])
@@ -407,6 +417,9 @@ def plan(state: GraphState) -> dict:
     return {"plan": plan_obj}
 
 
+_MEASURE_OPTIONS = ("ABHA IDs created", "Scan & Share transactions", "Scan & Pay transactions",
+                    "Health records linked", "Facilities registered")
+
 _KEYWORDS = {
     "scan_share": ("scan & share", "scan and share", "scan_share", "scan share"),
     "scan_pay": ("scan & pay", "scan and pay", "payment", "scan pay"),
@@ -521,6 +534,8 @@ def check_sql(state: GraphState) -> dict:
         (lambda: sql_verify.period_check(sql, state["question"], state.get("resolved"), clar_text),
          "The query added a date filter you didn't ask for — removing it"),
         (lambda: sql_verify.measure_check(sql), "The query counted rows instead of the measure — fixing it"),
+        (lambda: sql_verify.breakdown_check(sql, state["question"], clar_text),
+         "The query split the total into rows you didn't ask for — fixing it"),
         (lambda: sql_verify.fanout_check(sql, bq), "Join would double-count rows — fixing it"),
         (lambda: sql_verify.join_check(sql, bq)[0], "A join would silently drop most rows — fixing it"),
         (lambda: sql_verify.unasked_check(sql, state["question"] + " " + clar_text, state.get("grounding")),
