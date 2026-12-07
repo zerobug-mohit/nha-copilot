@@ -428,6 +428,24 @@ formatting, and the orb as the only moving element. How it was chosen:
   section switch spans the width, chart exports merge into one Export menu,
   and the support line stays visible.
 
+### Clarifying questions: one choice or several, decided in code
+
+`graph/choice.py` decides per question whether the options exclude each other
+(pick one) or combine (pick any); the model's prompt is unchanged, so how the
+tool asks stays as validated. Multi-select only with a clear signal: the model
+offered a catch-all option ("A combination of all…", "All of the above",
+"Both"; the catch-all is then dropped), or the question asks which of several
+things to include, show or compare. Never for place, period or word-meaning
+questions (metric, qualifier, ranking, base, threshold), except a question
+that is really about which details or fields to show, whatever its tag; place
+and period questions are always single choice. Several picks come
+back as one plain answer ("Facility type and Ownership"). Tests:
+`tests/test_choice.py`, the graph test, and `frontend/src/lib/choices.test.ts`.
+
+The progress list also always ends on a spinner while work is happening: if
+no step is running (the gap between steps, or while work done during the
+confirm card finishes), a "Working on the next step" row stands in.
+
 ### Answer extras that never change the answer
 
 Five additions around an answer, plus lakh/crore number formatting. Each was built so it adds no time to the

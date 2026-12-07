@@ -11,6 +11,7 @@ import Avatar from "./Avatar";
 import ChartView from "./ChartView";
 import ConfirmCard from "./ConfirmCard";
 import { followUps } from "../lib/followups";
+import { joinChoices, togglePick } from "../lib/choices";
 import FeedbackBar from "./FeedbackBar";
 import HeadlineTile, { singleNumber } from "./HeadlineTile";
 import ProgressPanel from "./ProgressPanel";
@@ -388,19 +389,25 @@ function ClarifyForm({
   questions,
   onSubmit,
 }: {
-  questions: { question: string; options: string[] }[];
+  questions: { question: string; options: string[]; multi?: boolean }[];
   onSubmit: (answer: ClarifyAnswer, text: string) => void;
 }) {
-  const [answers, setAnswers] = useState<Record<number, string>>({});
+  // Picks per question: one for single-select, any number for multi-select.
+  const [answers, setAnswers] = useState<Record<number, string[]>>({});
   const [extra, setExtra] = useState("");
 
-  const allAnswered = questions.every((_, i) => answers[i]);
+  const allAnswered = questions.every((_, i) => (answers[i] ?? []).length > 0);
   const canSubmit = allAnswered || extra.trim().length > 0;
+
+  function pick(qi: number, opt: string) {
+    const q = questions[qi];
+    setAnswers((a) => ({ ...a, [qi]: q.multi ? togglePick(a[qi] ?? [], opt, q.options) : [opt] }));
+  }
 
   function submit() {
     const structured: ClarifyAnswer = {
       answers: questions
-        .map((q, i) => (answers[i] ? { question: q.question, answer: answers[i] } : null))
+        .map((q, i) => ((answers[i] ?? []).length ? { question: q.question, answer: joinChoices(answers[i]) } : null))
         .filter(Boolean) as { question: string; answer: string }[],
       note: extra.trim() || undefined,
     };
@@ -413,21 +420,31 @@ function ClarifyForm({
   return (
     <div className="mt-2 space-y-3">
       {questions.map((q, qi) => (
-        <div key={qi}>
-          <div className="text-[12px] font-medium text-ink">{q.question}</div>
-          <div className="mt-1 flex flex-wrap gap-1.5">
+        <div key={qi} role="group" aria-label={q.question}>
+          <div className="text-[13px] font-medium text-ink">
+            {q.question}
+            {q.multi && <span className="ml-1.5 text-[12px] font-normal text-ink-faint">Pick one or more</span>}
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
             {q.options.map((opt) => {
-              const selected = answers[qi] === opt;
+              const selected = (answers[qi] ?? []).includes(opt);
               return (
                 <button
                   key={opt}
-                  onClick={() => setAnswers((a) => ({ ...a, [qi]: opt }))}
-                  className={`rounded-full px-3 py-1 text-[12px] font-medium transition ${
+                  type="button"
+                  onClick={() => pick(qi, opt)}
+                  aria-pressed={selected}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium transition ${
                     selected
                       ? "bg-brand text-white"
                       : "border border-line-strong bg-surface text-ink-muted hover:border-brand hover:text-brand"
                   }`}
                 >
+                  {q.multi && selected && (
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                      <path d="M5 12.5l4.5 4.5L19 7.5" />
+                    </svg>
+                  )}
                   {opt}
                 </button>
               );

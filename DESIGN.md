@@ -177,6 +177,9 @@ primary button. Hairline 1px borders in the line grey.
 
 - **Segmented control** (sections, Chart/Table, Bar/Pie): a soft-grey track;
   the selected option is a white chip with navy text and the soft shadow.
+- **Clarify choices**: pill options; single-select picks one, multi-select
+  ("Pick one or more" beside the question) toggles, and a selected pill shows
+  a tick. Selected pills are navy with white text.
 - **Chips** (follow-ups, try-asking): outline pills, muted text, navy border
   and text on hover.
 - **Progress panel**: a white, bordered row, collapsed by default, showing the

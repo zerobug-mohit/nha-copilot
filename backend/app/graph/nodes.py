@@ -44,6 +44,7 @@ from app.nl_to_sql.pipeline import (
 )
 from app.nl_to_sql.prompt_builder import _is_devanagari
 from app import guardrails
+from app.graph import choice
 from app.sql_safety.rbac_filter import check_rbac
 from app.sql_safety.validator import validate_sql
 
@@ -535,6 +536,12 @@ def ground(state: GraphState) -> dict:
                           for k in ("filters", "ambiguities", "notes", "candidates")}}
 
 
+def _question_payload(a: dict) -> dict:
+    """A clarifying question for the UI, with single/multi-select decided in code (choice.py)."""
+    multi, options = choice.selection(a)
+    return {"question": a["question"], "options": options, "multi": multi}
+
+
 def ask_clarify(state: GraphState) -> dict:
     """PAUSE: show the clarifying questions; resume with the user's answers.
 
@@ -543,8 +550,7 @@ def ask_clarify(state: GraphState) -> dict:
     reply = interrupt({
         "type": "clarify",
         "message": state.get("message") or "",
-        "questions": [{"question": a["question"], "options": a["options"]}
-                      for a in state.get("ambiguities") or []],
+        "questions": [_question_payload(a) for a in state.get("ambiguities") or []],
         "interpretation": state.get("interpretation") or {},
     })
     new: list[dict] = []

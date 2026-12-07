@@ -31,6 +31,21 @@ function StatusIcon({ status }: { status: StepEvent["status"] }) {
   );
 }
 
+/** Shown while the turn is working but no step has reported "running" yet. */
+export const NEXT_STEP_LABEL = "Working on the next step";
+
+/**
+ * The steps to show: the real ones, plus a running "next step" row whenever the
+ * turn is active, not waiting for the user, and no step is running. Covers the
+ * short gaps between steps (and the wait while work done during the confirm
+ * card finishes), so the list always ends on a spinner while work is happening.
+ */
+export function withNextStep(steps: StepEvent[], active: boolean, paused: boolean): StepEvent[] {
+  const running = steps.some((s) => s.status === "running");
+  if (!active || paused || running || !steps.length) return steps;
+  return [...steps, { type: "step", id: "__next", label: NEXT_STEP_LABEL, status: "running" }];
+}
+
 /**
  * Live view of what the co-pilot is doing. Collapsed by default — also while
  * the turn runs — showing only the current step on one line; the user can
@@ -50,8 +65,8 @@ export default function ProgressPanel({
   const [open, setOpen] = useState(false);
   if (!steps.length) return null;
 
-  const running = [...steps].reverse().find((s) => s.status === "running");
-  const waiting = paused || steps.some((s) => s.status === "waiting");
+  const shown = withNextStep(steps, active, paused);
+  const running = [...shown].reverse().find((s) => s.status === "running");
   const latest = steps[steps.length - 1];
   const summary = active
     ? (paused ? "Waiting for your input" : running?.label ?? latest?.label ?? "Working…")
@@ -76,7 +91,7 @@ export default function ProgressPanel({
             <path d="M9 6l6 6-6 6" />
           </svg>
         )}
-        {active && (paused || (!running && waiting)) && <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-gold" />}
+        {active && paused && <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-gold" />}
         <span className="min-w-0 truncate">
           <span className={active && running && !paused ? "shimmer-text" : ""}>{summary}</span>
           {detail && !expanded && <span className="ml-1.5 font-normal text-ink-muted/80">· {detail}</span>}
@@ -84,7 +99,7 @@ export default function ProgressPanel({
       </button>
       {expanded && (
         <ol className="space-y-1.5 border-t border-line px-3 py-2.5">
-          {steps.map((s) => (
+          {shown.map((s) => (
             <li key={s.id} className="flex gap-2 text-[12.5px] animate-in">
               <StatusIcon status={s.status} />
               <div className="min-w-0">

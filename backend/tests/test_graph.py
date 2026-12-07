@@ -764,3 +764,24 @@ def test_answer_carries_query_id_for_feedback(env):
     run("Scan & Share transactions by state")
     res = last(run(resume={"confirmed": True}), "result")
     assert res["action"] == "answer" and res["query_id"] == "logged"
+
+
+def test_clarify_question_multi_select_decided_in_code(env):
+    amb = [{"dimension": "other", "question": "Which specific details about the facilities do you want to see?",
+            "options": ["Facility type", "Ownership", "Verification status", "A combination of all of these"]},
+           {"dimension": "metric", "question": "What should 'top' be based on?",
+            "options": ["Scan & Share transactions", "ABHA IDs created"]}]
+    set_llm_client(ScriptedLLM({"understanding": [understanding(ambiguities=amb), understanding()],
+                                "plan": [PLAN], "sql": [SQL]}))
+    ev = run("show facility details")
+    qs = last(ev, "clarify")["questions"]
+    by = {q["question"][:12]: q for q in qs}
+    details = next(q for q in qs if "details" in q["question"])
+    top = next(q for q in qs if "'top'" in q["question"])
+    assert details["multi"] is True and details["options"] == ["Facility type", "Ownership", "Verification status"]
+    assert top["multi"] is False and len(top["options"]) == 2
+    # several picks come back as one plain answer, like any typed answer
+    ev = run(resume={"answers": [{"question": details["question"], "answer": "Facility type and Ownership"},
+                                 {"question": top["question"], "answer": "ABHA IDs created"}]})
+    assert last(ev, "confirm") or last(ev, "result")
+    assert by
