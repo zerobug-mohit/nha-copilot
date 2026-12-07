@@ -181,7 +181,17 @@ empty answer still stands, `rescue` is asked whether another reading would
 change the result, and asks the user if so. A doubt raised by such evidence
 skips the "the question already says so" rules (the data has just contradicted
 the obvious reading); only the basic checks apply. With nothing to ask, the
-honest "none" answer, with the range, is shown.
+honest "none" answer, with the range, is shown. This must hold on **every**
+path: the first version only sent the empty result to `rescue` when it came early
+enough to be retried, and an empty result on the last allowed attempt fell
+straight through to "no matching data" (found by tracing a failing eval run in
+which `rescue`, called directly, asked the right question 3 times out of 3).
+
+**3b-extra. The confirm card is the last line of defence, and it works.** In the
+same traces, the misreading ("20% of **their own** total") was printed on the
+confirm card word for word. An official would correct it there; an eval that
+confirms every card blindly cannot. When a confirm-mode eval fails, read the
+card's restatement before blaming later steps.
 
 **4. Real thinking where the server has it.** Each reasoning step also reasons
 in a JSON field, so it works on any model. Steps listed in
@@ -369,7 +379,7 @@ run each question several times — a small model varies between runs.
 
 | Eval | What it measures | Command (from `backend/`) |
 |---|---|---|
-| `scripts/hard_eval.py` | Accuracy on hard questions (regions, codes, spellings, Hindi, double counting, partial names), scored against reference queries computed live | `.venv/bin/python scripts/hard_eval.py [id]` |
+| `scripts/hard_eval.py` | Accuracy on hard questions (regions, codes, spellings, Hindi, double counting, partial names), scored against reference queries computed live. `HARD_EVAL_READ_SECONDS=15` shows the confirm card, "reads" it, and reports the time from the click to the answer; `HARD_EVAL_LLM_CACHE=1` turns on reply reuse (off by default) | `.venv/bin/python scripts/hard_eval.py [id]` |
 | `scripts/ambiguity_eval.py` | **Ask recall** on 19 should-ask questions, **relevance** of what was asked, **quiet rate** on 18 clear questions; lists every unnecessary question | `.venv/bin/python scripts/ambiguity_eval.py [--runs 3] [id]` |
 
 Results on Gemma 4 E4B (a small local model), 9-table sample data:
@@ -383,6 +393,7 @@ Results on Gemma 4 E4B (a small local model), 9-table sample data:
 | + interpretation check, measure check | 18/21 | 34/36 (94%) | 36/36 (100%) |
 | + model-server adaptation (client), governance regions, no widened filters, evidence add-back, missing-measure backstop, count settles the measure, no invented breakdown, code-decided region-vs-district | **21/21** | **36/36 (100%), all relevant** | **36/36 (100%)** |
 | + complex-question classes (code-decided periods, SQL fixers, repair memory, patterns, result check), reasoning step, late questions, rescue, empty-threshold doubt — eval grown to 27 accuracy cases and 37 ask/quiet questions | **27/27** | **52/54 (96%), all relevant** | **51/51 (100%)** |
+| + work-ahead on the confirm card, reply cache, "same-meaning options are settled" (rule 7b), empty-threshold doubt on every path — final check (38 ask/quiet questions; accuracy subset of 13 covering every type, in confirm mode) | **13/13** | **53/54 (98%), all relevant** | **50/51 (98%)** |
 
 Each eval question runs 3 times; the last row had no miss in any run. Earlier
 rows' single misses (e.g. "usage in Bihar" quiet 1 time in 3) were the
@@ -418,6 +429,48 @@ Verified against a real server by sending settings it rejects on purpose
 (LM Studio: `json_object`, an invalid `reasoning_effort`) — both adapted on the
 first call. **Then run both evals on the new model**: compatibility is not
 quality.
+
+## Principle 9 — Make it faster without changing how answers are made
+
+Speed work must not touch what the model sees or what the checks do. Three
+changes met that bar (details and measurements: `langgraph-pipeline.md`,
+"Speed"):
+
+1. **Do the waiting in parallel, not the thinking differently:** BigQuery
+   warm-up at startup, query checks run side by side, structural data probes
+   kept on disk.
+2. **Use the user's reading time:** while the confirm card waits, the steps
+   after "yes" run on the card's exact state; they are reused only if the
+   state is byte-for-byte the same, otherwise discarded. A speculative result
+   that cannot be proven to come from identical inputs is never used.
+3. **Don't ask the model the same thing twice:** a reply is reused only for an
+   identical prompt to an identical model setup, from a turn that ended with
+   an answer; the data query always runs live; re-asking in the same session
+   gets fresh replies.
+
+Verified on Gemma 4 E4B: with the confirm card and 15 s of reading, the answer
+came ~1 s after the click on simple questions; the reply cache answered all 27
+accuracy questions identically on a second run in 79 s instead of 16 minutes;
+the 20% share question failed as often with work-ahead OFF as ON (the failures
+were the model's own misreading, shown on the card).
+Final confirm-mode run (13 questions, one or two of every type, card read for
+15 s): 13/13 correct, median **7 s** from click to answer, worst 32 s (the
+complex share questions), against 35–80 s for the whole turn. The two misses
+in the matching ambiguity run were one-run-in-three variance: a vague
+"high failures" answered without asking once, and "which state has the
+most…" once asked what "most" means (candidate generic fix: never ask what a
+plain superlative means).
+
+**Evals on a laptop: check the model server is alive.** LM Studio was stopped
+twice by macOS under memory pressure (16 GB) mid-eval. Every later question then
+"stayed quiet" — the understand step fell back to the confirm card — which a
+should-stay-quiet eval scores as a pass. Scan eval logs for connection errors
+before trusting any number, and close other apps.
+
+Rejected because they change what the model sees: skipping the confirm card,
+merging steps, trimming prompts. Tried and rejected because it gave nothing on
+the local server: reordering prompts for prefix caching (Gemma's sliding-window
+attention defeats llama.cpp's prompt reuse).
 
 ## Small-model habits to design for
 
@@ -515,6 +568,8 @@ per-step thinking and model-server adaptation (`client.py`), the progress view
 |---|---|
 | Data profile | `backend/app/semantic/profile.py` |
 | Disk cache of structural data probes (uniqueness, code → name) | `backend/app/semantic/probe_cache.py` |
+| Work ahead while the confirm card waits | `backend/app/graph/speculate.py` |
+| Reuse of model replies for repeated prompts | `backend/app/nl_to_sql/llm_cache.py` |
 | Grounding, evidence rules, grain question, settled-question check | `backend/app/graph/grounding.py` |
 | Model-server adaptation, JSON extraction | `backend/app/nl_to_sql/client.py` |
 | SQL data checks (literals, fan-out, coverage, invented breakdown, period match), result sanity, empty-result diagnosis (incl. threshold ranges) | `backend/app/graph/sql_verify.py` |

@@ -365,3 +365,29 @@ def test_how_many_without_breakdown_settles_total_versus_split():
          "options": ["By facility", "Single total"], "dimension": "breakdown"}
     assert G.settled(q, "How many prescriptions were linked in Andhra Pradesh?", None, False)
     assert G.settled(q, "How many prescriptions per district in Andhra Pradesh?", None, False) is None
+
+
+def test_metric_question_offering_only_the_named_product_is_settled_whatever_the_label():
+    q = "Which districts of Bihar have less than 1% of Bihar's ABHA IDs?"
+    for about in ("other", "qualifier", "scope", ""):
+        amb = {"question": "What specific metric should define 'ABHA IDs'? The count from ABHA ID creation "
+                           "data or another source?",
+               "options": ["Count from ABHA ID creation data", "Another source"], "about": about,
+               "dimension": "other"}
+        assert G.settled(amb, q, None, False), about
+
+
+def test_metric_word_questions_with_real_choices_are_kept():
+    # thresholds / comparisons are real choices even if they name the same product
+    low = {"question": "What metric defines 'low' ABHA creation?",
+           "options": ["Below the national average of ABHA creation", "Bottom 5 states by ABHA IDs"],
+           "about": "qualifier", "dimension": "other"}
+    assert G.settled(low, "Which states have low ABHA creation?", None, False) is None
+    # different products are a real measure choice
+    usage = {"question": "Which measure of usage?", "options": ["Scan & Share transactions", "ABHA IDs created"],
+             "about": "other", "dimension": "other"}
+    assert G.settled(usage, "Show usage in Bihar", None, False) is None
+    # the question names no product: nothing to settle
+    top = {"question": "What metric defines 'top'?", "options": ["Records linked", "Another measure"],
+           "about": "other", "dimension": "other"}
+    assert G.settled(top, "Show me the top facilities", None, False) is None

@@ -17,6 +17,7 @@ import logging
 import re
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_stream_writer
 from langgraph.types import interrupt
 
@@ -29,7 +30,10 @@ from app.graph import sql_fix, sql_verify
 from app.graph.governance import TABLE_BLURBS, TABLE_SECTIONS
 from app.graph.sql_lint import lint_sql
 from app.graph.state import GraphState
-from app.nl_to_sql.client import get_llm_client, llm_step
+from app.nl_to_sql import llm_cache
+from app.nl_to_sql.client import get_llm_client as _raw_llm_client
+from app.nl_to_sql.client import llm_step
+from app.graph import speculate
 from app.nl_to_sql.pipeline import (
     FAILURE_MESSAGE,
     _build_chips,
@@ -53,19 +57,28 @@ ROLE_ACCESS = (
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
+def get_llm_client():
+    """The model client; replies are reused for repeated prompts (llm_cache.py)."""
+    return llm_cache.wrap(_raw_llm_client())
+
+
 def emit(step: str, label: str, status: str, detail: str | None = None,
          items: list[str] | None = None) -> None:
     """Send one progress event to the UI (no-op when not streaming)."""
-    try:
-        writer = get_stream_writer()
-    except Exception:  # noqa: BLE001 - outside a streaming run
-        return
     # Officials never see table / column names or SQL fragments (plain.py).
     event: dict[str, Any] = {"type": "step", "id": step, "label": plain(label), "status": status}
     if detail:
         event["detail"] = plain(detail)
     if items:
         event["items"] = [plain(i) for i in items]
+    captured = speculate.capture()
+    if captured is not None:  # a background run while the confirm card waits
+        captured.append(event)
+        return
+    try:
+        writer = get_stream_writer()
+    except Exception:  # noqa: BLE001 - outside a streaming run
+        return
     writer(event)
 
 
@@ -459,7 +472,7 @@ def rescue(state: GraphState) -> dict:
          + "\n" + "\n".join(state.get("diagnosis") or [])
          + "\nCould the question be read another way that changes the result (e.g. what total a share "
          "is of, which period it is compared with)? If so, ask which one the official means."
-         if state.get("empty_doubt") and not state.get("sql_error") else ""),
+         if _empty_answer(state) else ""),
         _lang_note(state["question"]),
     ] if p)
     try:
@@ -472,7 +485,7 @@ def rescue(state: GraphState) -> dict:
     logger.info("rescue: unclear=%s %s", out.get("unclear"), str(out.get("reasoning") or "")[:300])
     doubts = _vet_doubts([{"about": "other", "question": out.get("question"), "options": out.get("options")}]
                          if out.get("unclear") else [], state,
-                         evidence=bool(state.get("empty_doubt") and not state.get("sql_error")))
+                         evidence=_empty_answer(state))
     ask = _late_question(state, doubts, "I need one more detail to answer this reliably:")
     if ask:
         emit("rescue", "I need one more detail from you", "done")
@@ -538,10 +551,16 @@ def ask_clarify(state: GraphState) -> dict:
     return update
 
 
-def confirm(state: GraphState) -> dict:
+def confirm(state: GraphState, config: RunnableConfig = None) -> dict:  # type: ignore[assignment]
     """PAUSE: "Here's what I understood — correct?"
 
-    Resume value: {"confirmed": true} or {"confirmed": false, "correction": "..."}."""
+    Resume value: {"confirmed": true} or {"confirmed": false, "correction": "..."}.
+
+    While the card waits, the steps after a "yes" run in the background on this
+    exact state (speculate.py); they are reused only if nothing changed."""
+    thread_id = ((config or {}).get("configurable") or {}).get("thread_id")
+    if get_settings().precompute_on_confirm and state.get("mode") == "interactive":
+        speculate.start(thread_id, dict(state), _SPEC_NODES, _SPEC_ROUTES, context=_spec_context(thread_id))
     reply = interrupt({
         "type": "confirm",
         "interpretation": state.get("interpretation") or {},
@@ -552,6 +571,7 @@ def confirm(state: GraphState) -> dict:
     if ok:
         emit("confirm", "You confirmed the request", "done")
         return {"confirmed": True}
+    speculate.cancel(thread_id)  # the card was corrected: the work done ahead is for another request
     correction = ""
     if isinstance(reply, dict):
         correction = str(reply.get("correction") or "").strip()
@@ -927,7 +947,8 @@ def run_query(state: GraphState) -> dict:
                  detail="Checking which condition matched nothing", items=why or None)
             return {"columns": res.columns, "rows": [],
                     "sql_error": "0 rows" + ("\n" + "\n".join(why) if why else ""),
-                    "error_kind": "empty", "empty_sql": state["sql"], "diagnosis": why}
+                    "error_kind": "empty", "empty_sql": state["sql"], "diagnosis": why,
+                    "empty_doubt": sql_verify.threshold_empty(why)}
         rows = []
         emit(step_id, "Ran the query", "done", detail="No matching data", items=why or None)
         return {"columns": res.columns, "rows": [], "sql_error": None, "error_kind": None, "diagnosis": why,
@@ -1101,8 +1122,15 @@ def route_after_plan(state: GraphState) -> str:
 def route_after_rescue(state: GraphState) -> str:
     if state.get("ambiguities") and state.get("clarify_stage") == "late":
         return "ask_clarify"
-    # Came from an empty answer that ran fine: nothing to ask, so "none" stands.
-    return "analyze" if state.get("empty_doubt") and not state.get("sql_error") else "finish"
+    # Came from an empty answer (the query ran fine, nothing matched): nothing to
+    # ask, so the honest "none" answer stands.
+    return "analyze" if _empty_answer(state) else "finish"
+
+
+def _empty_answer(state: GraphState) -> bool:
+    """The last query ran and matched nothing, and nothing passed a threshold —
+    as opposed to a query that could not be built or run."""
+    return bool(state.get("empty_doubt")) and state.get("error_kind") in (None, "empty")
 
 
 def _rescue_or_finish(state: GraphState) -> str:
@@ -1142,8 +1170,51 @@ def route_after_run(state: GraphState) -> str:
         return "analyze"
     if kind in ("repairable", "empty") and _can_retry(state):
         return "write_sql"
-    if kind == "empty":  # out of attempts: an empty answer is still an answer
+    if kind == "empty":  # out of attempts: an empty answer is still an answer…
+        # …unless nothing passed a threshold: that is a doubt about the reading (ask).
+        if state.get("empty_doubt") and _rescue_or_finish(state) == "rescue":
+            return "rescue"
         return "analyze"
     if kind == "repairable":
         return _rescue_or_finish(state)
     return "finish"
+
+
+# --------------------------------------------------------------------------- #
+# Work ahead while the confirm card waits (speculate.py): the nodes after "yes"
+# and the same routing the graph uses between them.
+# --------------------------------------------------------------------------- #
+_SPEC_NODES = {"plan": plan, "write_sql": write_sql, "check_sql": check_sql}
+_SPEC_ROUTES = {
+    "plan": route_after_plan,
+    "write_sql": lambda s: "finish" if s.get("error_kind") == "fatal" else "check_sql",
+    "check_sql": route_after_check,
+}
+
+
+def _spec_context(thread_id: str | None):
+    """Run at the start of the background thread: the work ahead belongs to this
+    turn, so its model replies join the turn's cache scope (written only if the
+    turn ends with an answer)."""
+    return lambda: llm_cache.attach(thread_id)
+
+
+def ahead(name: str, fn):
+    """Graph node wrapper: use the step computed while the confirm card waited,
+    if it was computed from exactly this state; otherwise run the node live."""
+    def node(state: GraphState, config: RunnableConfig = None) -> dict:  # type: ignore[assignment]
+        thread_id = ((config or {}).get("configurable") or {}).get("thread_id")
+        hit = speculate.take(thread_id, name, dict(state))
+        if hit is None:
+            return fn(state)
+        update, events = hit
+        try:
+            writer = get_stream_writer()
+        except Exception:  # noqa: BLE001
+            writer = None
+        if writer is not None:
+            for ev in events:
+                writer(ev)
+        return update
+    node.__name__ = name
+    return node

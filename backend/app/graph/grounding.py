@@ -844,6 +844,13 @@ _BASE_GIVEN_RE = re.compile(r"(%|\bpercent(age)?|\bshare|\bproportion|\bfraction
                             r"(the\s+)?(total|all|overall|\w+['’]s|\w+\s+(abha|scan|records?|facilit\w*|transactions?))",
                             re.IGNORECASE)
 
+_METRIC_WORD_RE = re.compile(r"\b(metric|measure|source|which count|what count|which number)\b", re.I)
+_VAGUE_OPTION_RE = re.compile(r"^\s*(an?other|other|some other|something else|a different|different|none of)"
+                              r"\b", re.I)
+# Words that add nothing to "which product" ("the count from ABHA ID creation data").
+_OPTION_FILLER = frozenset("""a an the of from in for use using count counts number numbers total totals data
+table source id ids created creation creations made generated registered transactions value values sum
+i e as is""".split())
 _PRODUCTS = {
     "abha": r"\babha|health id", "scan_share": r"scan\s*(&|and)?\s*share", "scan_pay": r"scan\s*(&|and)?\s*pay|payment",
     "records": r"record|link|prescription|report", "facilities": r"facilit|hospital|hfr",
@@ -861,7 +868,11 @@ def settled(amb: dict, text: str, grounding: dict | None, grain_from_data: bool)
          when the user also said what is counted;
       4. an offer to add a filter the user never mentioned ("all, or only government?");
       5. a measure question on "how many <thing the data names>" (and "number or amount?");
-      6. "broken down, or a single total?" on "how many" with no breakdown asked."""
+      6. "broken down, or a single total?" on "how many" with no breakdown asked;
+      7. a "which measure?" whose options offer at most one product (7b: whatever the
+         label, when the options are only the named product and a vague alternative);
+      8. a generic "which metric?" when the question ranks BY a named product;
+      9. "a share of which total?" when the question states it."""
     q = f"{amb.get('question', '')} " + " ".join(amb.get("options") or [])
     opts = amb.get("options") or []
     # 8. a generic "which metric / measure?" when the question already names a product
@@ -883,6 +894,23 @@ def settled(amb: dict, text: str, grounding: dict | None, grain_from_data: bool)
         offered = {name for name, pat in _PRODUCTS.items() if any(re.search(pat, o, re.I) for o in opts)}
         if len(offered) <= 1:
             return "the question names its measure and the options offer no other product"
+    # 7b. the same, whatever the model labelled the doubt: a question about which
+    #     metric / measure / source to use, whose options are only the product the
+    #     question already names and a vague alternative ("another source").
+    #     Any option with real content (a threshold, a comparison) keeps the question.
+    if opts and _METRIC_WORD_RE.search(amb.get("question", "")):
+        named = {name for name, pat in _PRODUCTS.items() if re.search(pat, text, re.I)}
+        kinds = []
+        for o in opts:
+            prods = {name for name, pat in _PRODUCTS.items() if re.search(pat, o, re.I)}
+            rest = o
+            for pat in _PRODUCTS.values():
+                rest = re.sub(pat, " ", rest, flags=re.I)
+            rest_words = [w for w in re.findall(r"[a-z0-9]+", rest.lower()) if w not in _OPTION_FILLER]
+            kinds.append("vague" if (not prods and _VAGUE_OPTION_RE.search(o)) else
+                         "named" if (prods and prods <= named and not rest_words) else "other")
+        if named and "named" in kinds and set(kinds) <= {"named", "vague"}:
+            return "the question names its measure; the options offer only that or a vague alternative"
     if _SHOW_HOW_MANY_RE.search(q) or (len(opts) >= 2 and all(_SHOW_OPTION_RE.search(o) for o in opts)):
         return "how many rows to show has a default"
     if _COUNT_RE.search(text) and _COUNT_OPT_RE.search(q) and _AMOUNT_OPT_RE.search(q):

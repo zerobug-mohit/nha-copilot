@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import os
 import sys
 import time
 from pathlib import Path
@@ -166,16 +167,25 @@ def _close(a, b):
     return abs(a - b) <= max(abs(b) * 0.0005, 1.0 if abs(b) >= 1000 else 0.011)
 
 
+# HARD_EVAL_READ_SECONDS=N : show the confirm card and "read" it for N seconds before
+#   confirming (exercises the work done ahead, PRECOMPUTE_ON_CONFIRM); the time
+#   from the click to the answer is reported per case.
+# HARD_EVAL_LLM_CACHE=1     : reuse model replies (LLM_CACHE). Off by default so
+#   repeated runs measure the model, not the cache.
+READ_SECONDS = float(os.environ.get("HARD_EVAL_READ_SECONDS") or 0)
+
+
 class Runner:
     def __init__(self):
-        S.clarify_confirm = "never"
+        S.clarify_confirm = "always" if READ_SECONDS else "never"
+        S.llm_cache = os.environ.get("HARD_EVAL_LLM_CACHE") == "1"
         graph = builder.build_graph().compile(
             checkpointer=SqliteSaver(sqlite3.connect(":memory:", check_same_thread=False)))
         builder.get_chat_graph = lambda: graph
 
     def ask(self, case):
         sid = f"hard-{case['id']}-{time.time()}"
-        asked, result, error = [], None, None
+        asked, result, error, click = [], None, None, None
         events = list(builder.stream_turn(username="eval", role="senior_analyst", session_id=sid,
                                           message=case["q"]))
         for _ in range(3):  # answer up to 3 pauses automatically
@@ -186,6 +196,8 @@ class Runner:
                 break
             if pause.get("type") == "confirm":
                 resume = {"confirmed": True}
+                time.sleep(READ_SECONDS)
+                click = time.time()
             else:
                 qs = pause.get("questions") or []
                 asked += [q["question"] for q in qs]
@@ -198,7 +210,8 @@ class Runner:
             events = list(builder.stream_turn(username="eval", role="senior_analyst", session_id=sid,
                                               resume=resume))
         result = next((d for e, d in events if e == "result"), result)
-        return {"asked": asked, "result": result, "error": error, "steps": events}
+        after_click = time.time() - click if click is not None else None
+        return {"asked": asked, "result": result, "error": error, "steps": events, "after_click": after_click}
 
 
 def judge(case, out):
@@ -235,10 +248,11 @@ def judge(case, out):
 
 def main():
     load_schemas()
-    flt = sys.argv[1] if len(sys.argv) > 1 else ""
-    cases = [c for c in CASES if flt in c["id"]]
+    # optional filter: one substring, or a comma list of them (e.g. "region-northeast,scope")
+    flts = [f.strip() for f in (sys.argv[1] if len(sys.argv) > 1 else "").split(",")]
+    cases = [c for c in CASES if any(f in c["id"] for f in flts)]
     runner = Runner()
-    lines, passed = [], 0
+    lines, passed, after = [], 0, []
     t0 = time.time()
     for c in cases:
         t = time.time()
@@ -247,15 +261,22 @@ def main():
             ok, why = judge(c, out)
             sql = ((out.get("result") or {}).get("sql") or "").replace("\n", " ")
         except Exception as exc:  # noqa: BLE001
-            ok, why, sql = False, f"EXC {exc}", ""
+            ok, why, sql, out = False, f"EXC {exc}", "", {}
         passed += ok
-        line = f"{'PASS' if ok else 'FAIL'}  {c['id']:28} ({time.time() - t:4.0f}s)  {why}"
+        clicked = out.get("after_click") if isinstance(out, dict) else None
+        if clicked is not None:
+            after.append(clicked)
+        line = (f"{'PASS' if ok else 'FAIL'}  {c['id']:28} ({time.time() - t:4.0f}s"
+                + (f", {clicked:4.1f}s after confirm" if clicked is not None else "") + f")  {why}")
         print(line, flush=True)
         lines.append(line)
         if not ok and sql:
             lines.append(f"      sql: {sql[:400]}")
     header = (f"HARD EVAL model={S.openai_model} base_url={S.openai_base_url or 'openai'}: "
-              f"{passed}/{len(cases)} passed in {time.time() - t0:.0f}s")
+              f"{passed}/{len(cases)} passed in {time.time() - t0:.0f}s"
+              + (f"; after confirm: median {sorted(after)[len(after) // 2]:.1f}s, max {max(after):.1f}s "
+                 f"(read {READ_SECONDS:.0f}s)" if after else "")
+              + (" [llm cache on]" if S.llm_cache else ""))
     print(header)
     Path(__file__).parent.joinpath("hard_eval_report.txt").write_text(header + "\n" + "\n".join(lines) + "\n",
                                                                       encoding="utf-8")

@@ -77,6 +77,7 @@ violation returns the access message without running anything.
 | `sql_verify.py` | Data-aware SQL checks: literals, invented periods, fan-out, join coverage, grounded-filter coverage, empty-result diagnosis |
 | `sql_fix.py` | Code repairs applied before the checks: lookup joins made one row per key (proven by a data probe), CTE aliases used as tables, LIMITs nobody asked for; and after a database error: a column missing from a CTE (proven on the CTE's own rows) |
 | `plain.py` | Plain language for users: rewrites table/column names and SQL fragments in every step, card and answer |
+| `speculate.py` | Work ahead while the confirm card waits: plan → write_sql → check_sql run in the background on the card's exact state; after "yes" each is reused only if the graph's state is identical (sha256), else run live |
 | `../semantic/profile.py` | The data profile (real values, date ranges, row counts) built from BigQuery |
 
 `GOVERNANCE.md` is still the single source of truth; edit it as before. If you
@@ -206,6 +207,9 @@ still understood in context.
 | `CLARIFY_MAX_ROUNDS` | `2` | Rounds of clarifying questions before confirming |
 | `CLARIFY_REASONING` | `true` | The `reason` step: list the readings, ask when they give different numbers |
 | `CLARIFY_LATE_MAX_ROUNDS` | `2` | Questions allowed after confirmation (planning doubt, rescue after failed attempts) |
+| `PRECOMPUTE_ON_CONFIRM` | `true` | Work ahead while the confirm card waits (`graph/speculate.py`) |
+| `LLM_CACHE` | `true` | Reuse model replies for an identical prompt from a turn that ended with an answer (`nl_to_sql/llm_cache.py`); the query always runs live |
+| `LLM_CACHE_PATH` / `LLM_CACHE_TTL_HOURS` | `llm_cache.sqlite` / `168` | Where replies are kept; how long (a data-profile rebuild also starts afresh) |
 | `LLM_THINKING_STEPS` | `reason,rescue` | Steps that switch on the model's own thinking mode |
 | `LLM_THINKING_BODY` | `{"chat_template_kwargs": {"enable_thinking": true}}` | Fields that switch thinking on (vLLM/SGLang + Gemma 4 / Qwen3); LM Studio: `{"reasoning_effort": "high"}` |
 | `SQL_MAX_ATTEMPTS` | `3` | Write → check/run → repair attempts |
@@ -333,6 +337,36 @@ Done so far:
   columns?" / "does this code determine that name?" (~0.6 s each) survive
   restarts and are dropped when the data profile is rebuilt.
 
+- **Work ahead while the confirm card waits** (`graph/speculate.py`,
+  `PRECOMPUTE_ON_CONFIRM`). When the card appears, plan → write_sql →
+  check_sql (with their repair loop) start in a background thread on a copy of
+  the card's state with confirmed=True, running the same node functions with
+  the same routing. After the click, each of those graph nodes takes the
+  recorded step only if it is the same node and the state the graph hands it
+  hashes identically (sha256 of the whole state) to the state the background
+  run used; its progress events are replayed. Anything else — a correction, a
+  different role, a new message, a background error — drops the work and the
+  node runs live. Same steps, same inputs, so the same answer; only the timing
+  moves into the user's reading time. Measured: the answer arrives ~2 s after
+  the click instead of ~14 s (if the user reads for ≥ ~14 s). Keyed by the
+  graph thread (user + session) and in-process only: a resume landing on
+  another worker runs live. On LM Studio (one slot), a correction typed while
+  a background call is in flight waits for that call (a few seconds); vLLM
+  serves both at once.
+- **Reuse of model replies for repeated questions** (`nl_to_sql/llm_cache.py`,
+  `LLM_CACHE`). A step's reply is reused only for the same model, server,
+  temperature, thinking settings, system prompt, user prompt, output schema
+  and data-profile build — i.e. when the model would see exactly the same
+  thing. The SQL checks, the BigQuery query and the analysis of its rows
+  always run live, so numbers are current. Replies are written only when the
+  turn ends with an answer (a failed turn leaves nothing), the same question
+  asked again in the same session bypasses the cache (often a sign of doubt),
+  and a data refresh (profile rebuild) starts afresh. Evals turn it off so
+  their repeated runs measure the model.
+- **LM Studio settings:** checked; the model was already fully on the Mac's
+  GPU (`--gpu max` measured the same), and flash attention is not exposed by
+  `lms`. Nothing to gain here.
+
 Tried and dropped: **reordering prompts so steps share an identical opening**
 (data/rules block first, step instructions after) for the server's prompt
 cache. No gain on LM Studio: Gemma uses sliding-window attention, and llama.cpp
@@ -362,10 +396,16 @@ cd backend && .venv/bin/python scripts/eval_model.py --pipeline graph   # graph 
 # Hard questions (regions, codes, spellings, Hindi, double counting), scored
 # against reference queries computed live on BigQuery:
 cd backend && .venv/bin/python scripts/hard_eval.py            # or: hard_eval.py region
+# …with the confirm card read for 15 s (reports time from "yes" to the answer):
+cd backend && HARD_EVAL_READ_SECONDS=15 .venv/bin/python scripts/hard_eval.py
+# …with reply reuse on (run twice: the second run should be identical and fast):
+cd backend && HARD_EVAL_LLM_CACHE=1 LLM_CACHE_PATH=/tmp/evalcache.sqlite .venv/bin/python scripts/hard_eval.py
 # Asks when it should, stays quiet when it should (each question 3 runs):
 cd backend && .venv/bin/python scripts/ambiguity_eval.py       # or: --runs 1, or an id filter
 ```
 
-Latest results on Gemma 4 E4B (local): accuracy **27/27**; ask recall
-**52/54**, relevance **52/52**, quiet rate **51/51** (37 questions × 3 runs).
+Latest results on Gemma 4 E4B (local): accuracy **27/27** (13/13 on the
+confirm-mode subset with work-ahead on: median 7 s from
+click to answer); ask recall **53/54**, relevance **53/53**, quiet rate
+**50/51** (38 questions × 3 runs).
 Full history and what each change fixed: `intelligence-playbook.md`, Principle 7.
