@@ -98,3 +98,12 @@ def test_pii_sql_is_rejected(monkeypatch):
     r = pipeline.run_turn("List patient ABHA addresses", role="admin")
     assert r.action == "error"
     assert r.execution_status == "rejected"
+
+
+def test_number_placeholder_in_answer_is_filled():
+    from app.nl_to_sql.pipeline import _format_answer
+
+    c, r = ["total_abha_created"], [{"total_abha_created": 29130393}]
+    assert _format_answer("It was [SUM(t1.overall_count)].", c, r) == "It was 29,130,393."
+    assert _format_answer("Total: {total_abha_created}", c, r) == "Total: 29,130,393"
+    assert _format_answer("ABHA IDs created.", c, r) == "ABHA IDs created. (Total ABHA created: 29,130,393)"

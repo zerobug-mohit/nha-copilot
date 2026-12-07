@@ -1,3 +1,4 @@
+import { getUnits } from "./units";
 // Pure chart-decision engine — no React, no recharts. Given a chart spec and the
 // result rows, it decides: chart type, which types are offered, how the data is
 // shaped (pivot / aggregate / top-N + "Other"), axis/label formatting, and
@@ -72,9 +73,16 @@ export const pretty = (s: string) => {
 
 export function compact(n: number): string {
   const a = Math.abs(n);
-  if (a >= 1e7) return (n / 1e7).toFixed(1).replace(/\.0$/, "") + "Cr";
-  if (a >= 1e5) return (n / 1e5).toFixed(1).replace(/\.0$/, "") + "L";
-  if (a >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+  const short = (d: number, unit: string) => (n / d).toFixed(1).replace(/\.0$/, "") + unit;
+  if (getUnits() === "international") {
+    if (a >= 1e9) return short(1e9, "B");
+    if (a >= 1e6) return short(1e6, "M");
+    if (a >= 1e3) return short(1e3, "k");
+  } else {
+    if (a >= 1e7) return short(1e7, "Cr");
+    if (a >= 1e5) return short(1e5, "L");
+    if (a >= 1e3) return short(1e3, "k");
+  }
   if (Number.isInteger(n)) return String(n);
   // Non-integer under 1000 (averages, ratios): keep it short — 2 dp below 1, else 1 dp.
   return n.toFixed(a < 1 ? 2 : 1);

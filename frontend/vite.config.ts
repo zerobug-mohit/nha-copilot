@@ -29,6 +29,8 @@ export default defineConfig(({ mode }) => {
         "/report": "http://localhost:8000",
         "/explorer": "http://localhost:8000",
         "/health": "http://localhost:8000",
+        "/meta": "http://localhost:8000",
+        "/feedback": "http://localhost:8000",
       },
     },
   };

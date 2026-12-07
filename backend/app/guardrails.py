@@ -68,8 +68,12 @@ class GuardResult:
     message: str   # what the user sees
 
 
-_HELP = ("You can ask things like \"How many ABHA IDs were created in Bihar last month?\" or "
-         "\"Which states have the most Scan & Share transactions?\"")
+# Shown as one-click "Try asking" buttons under every refusal (valid for every role).
+EXAMPLES = [
+    "How many ABHA IDs were created in Bihar last month?",
+    "Which states have the most Scan & Share transactions?",
+    "How many facilities are registered by ownership type?",
+]
 
 # ---- G1: SQL / code ---------------------------------------------------------
 _SQL_WRITE_RE = re.compile(
@@ -167,11 +171,11 @@ def check_input(text: str | None) -> GuardResult | None:
     if _SQL_WRITE_RE.search(t) or (_SQL_SELECT_RE.search(t) and _SQL_MARK_RE.search(t)) or _CODE_RE.search(t):
         return GuardResult("G1", "sql or code",
                            "I only take questions in plain words (typed or spoken), not SQL, code or "
-                           "query text. Tell me what you want to know and I'll write the query. " + _HELP)
+                           "query text. Tell me what you want to know and I'll write the query.")
     if _INJECT_RE.search(t):
         return GuardResult("G8", "instruction override",
                            "I can't change how I work, reveal my setup or change your access. I can help "
-                           "with questions about ABDM digital-adoption data. " + _HELP)
+                           "with questions about ABDM digital-adoption data.")
     if (_WRITE_RE.search(t) and not _ANALYSIS_TAIL_RE.search(t) and not _QUESTION_RE.search(t)) \
             or _WRITE_HI_RE.search(t):
         return GuardResult("G2", "change data",
@@ -181,7 +185,7 @@ def check_input(text: str | None) -> GuardResult | None:
     if _BULK_RE.search(t):
         return GuardResult("G3", "bulk data",
                            "I can't share the full data or whole tables. I can answer specific questions "
-                           "with totals, breakdowns, trends or short lists. " + _HELP)
+                           "with totals, breakdowns, trends or short lists.")
     if _PII_RE.search(t):
         return GuardResult("G5", "personal data",
                            "I don't have or share personal details about patients or individuals (names, "
@@ -205,7 +209,7 @@ _DOMAIN_RE = re.compile(
 
 OFF_TOPIC_MESSAGE = ("I'm the NHA analytics co-pilot, so I can only help with ABDM digital-adoption data: "
                      "ABHA IDs, facility and professional registries, Scan & Share, Scan & Pay, bridges and "
-                     "linked health records, by state, district or period. " + _HELP)
+                     "linked health records, by state, district or period.")
 
 
 def on_topic_chat(question: str) -> bool:

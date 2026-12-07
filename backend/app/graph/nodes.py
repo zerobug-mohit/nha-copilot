@@ -191,7 +191,7 @@ def guard(state: GraphState) -> dict:
         return {"guard": None}
     logger.warning("guardrails: %s (%s) blocked a message from %s (%s): %.120r", hit.rule, hit.reason,
                    state.get("username"), state.get("role"), state.get("question"))
-    return {"guard": hit.rule, "intent": "out_of_scope", "message": hit.message, "examples": []}
+    return {"guard": hit.rule, "intent": "out_of_scope", "message": hit.message, "examples": guardrails.EXAMPLES}
 
 
 def route_after_guard(state: GraphState) -> str:
@@ -351,7 +351,7 @@ def understand(state: GraphState) -> dict:
     # (also an out-of-scope reply to an off-topic message: the reply is ours, not the model's)
     if intent in ("chat", "out_of_scope") and not guardrails.on_topic_chat(question):
         logger.info("guardrails: G7 off-topic %s redirected", intent)
-        message, out["examples"] = guardrails.OFF_TOPIC_MESSAGE, []
+        message, out["examples"] = guardrails.OFF_TOPIC_MESSAGE, guardrails.EXAMPLES
     elif intent in ("chat", "out_of_scope") and len(message) > 700:
         message = message[:700].rsplit(" ", 1)[0] + "…"
     return {
@@ -1075,7 +1075,10 @@ def finish(state: GraphState) -> dict:
             result = {"action": "chat", "message": state.get("message"),
                       "questions": [{"question": e, "options": []} for e in state.get("examples") or []]}
         elif intent == "out_of_scope":
-            result = {"action": "out_of_scope", "message": state.get("message")}
+            # "Try asking" buttons: the model's examples, else the standard ones (valid for every role)
+            examples = state.get("examples") or guardrails.EXAMPLES
+            result = {"action": "out_of_scope", "message": state.get("message"),
+                      "questions": [{"question": e, "options": []} for e in examples]}
         elif kind == "rbac":
             result = {"action": "out_of_scope", "message": state.get("sql_error"),
                       "execution_status": "rbac_blocked"}
@@ -1111,7 +1114,7 @@ def finish(state: GraphState) -> dict:
         try:
             from app.query_log.logger import log_query
 
-            log_query(
+            result["query_id"] = log_query(  # the 👍/👎 on this answer refers to it
                 session_id=state.get("session_id") or "", user_id=state.get("username") or "",
                 user_role=state.get("role") or "", original_question=state["question"],
                 resolved_geography=resolved.get("geography"), resolved_period=resolved.get("period"),

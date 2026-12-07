@@ -1,3 +1,4 @@
+import { useUnits } from "../lib/units";
 import { useMemo, useState } from "react";
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, LabelList, Legend, Line, LineChart,
@@ -46,6 +47,7 @@ export default function ChartView({
   query?: string;
   onDrill?: (value: string, dimension: string) => void;
 }) {
+  useUnits(); // re-render when the number style changes (lib/units.ts)
   const analysis = useMemo(() => analyze(spec, rows, columns), [spec, rows, columns]);
   const { numericCols, groupKey, valueKey, groupDistinct, isPivot, tooManyGroups, xIsTime, scalesComparable, labelFor, fl } = analysis;
 

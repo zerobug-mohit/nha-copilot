@@ -394,6 +394,34 @@ posted the solid teal sparkle badge returns. What we learned getting there:
 - Orb and badge use the same 32 px slot, so the bubble does not shift when the
   answer arrives.
 
+### Answer extras that never change the answer
+
+Six additions around an answer. Each was built so it adds no time to the
+answer and does not change how it is made. "Full pipeline" below means a click
+sends a plain question that goes through every step, the confirm card and the
+guardrails, exactly as if it were typed.
+
+| Feature | How it stays safe | Code |
+|---|---|---|
+| **"Try asking" buttons on refusals** (guardrail and out-of-scope replies) | Fixed example questions from code, valid for every role; a click uses the full pipeline | `guardrails.EXAMPLES`, `nodes.finish` |
+| **👍 / 👎 with optional reason** | Saved after the answer through its own endpoint (`POST /feedback`), linked to the answer's query-log id; users can rate only their own answers; admins read `GET /feedback` | `query_log/`, `FeedbackBar.tsx` |
+| **Lakh / crore or million** (header toggle) | Changes only numbers the interface draws (tables, tiles, chart labels and tooltips); the model's written text is never rewritten | `lib/units.ts` |
+| **Follow-up buttons** (*Break down by district*, *Show the monthly trend*, *Top 10 only*) | Chosen by code from the result's shape, so there is no model call; options the role can't use are hidden; a click uses the full pipeline | `lib/followups.ts` |
+| **Place and measure suggestions while typing** | One list loaded at login (`GET /meta/places`; states only for viewers); matching happens in the browser with no request per keystroke; a district whose name exists in two states is written with its state, and the tool may still confirm which one | `lib/suggest.ts`, `meta/router.py` |
+| **Headline tile for one-number answers, with "▲ x% vs previous period"** | Loaded after the answer is shown; uses the stored query of the user's own answer. Offered only when like-for-like: whole calendar months, data complete for both periods in every table the query reads, the query's only date logic is the period's own dates, and the rewritten query passes the validator, guardrails and role check. Otherwise the tile shows just the number. Verified against an independently written query on BigQuery | `chat/compare.py`, `HeadlineTile.tsx` |
+
+Editable place and period chips were built and then dropped at the user's
+request.
+
+Learned while building them:
+- **The model sometimes leaves a placeholder for the number** in a one-number
+  answer ("was [SUM(overall_count)]"). The number is now put in its place, from
+  the result rows (display only).
+- **Open issue:** a viewer's state-level question can be refused when the
+  model's query touches a district column, because the role check blocks it.
+  The fix belongs in how the tool recovers from a role block (rewrite at state
+  level), which changes answers, so it needs its own eval run.
+
 ## Principle 7 — Measure both directions, repeatedly
 
 Optimising only "asks when it should" produces a tool that asks about
@@ -640,6 +668,7 @@ harnesses.
 | Plain language for users (no table/column names) | `backend/app/graph/plain.py`, `frontend/src/lib/chartEngine.ts` (`pretty`) |
 | Progress view (collapsed, current step only) | `frontend/src/components/ProgressPanel.tsx` |
 | Thinking orb while a turn is live, badge after | `frontend/src/components/Avatar.tsx` |
+| Answer extras: feedback, follow-ups, suggestions, headline tile, number style | `frontend/src/lib/{followups,suggest,units}.ts`, `backend/app/chat/compare.py`, `backend/app/meta/` |
 | Guardrails (input guard, read-only, no bulk / personal data, on-topic replies) | `backend/app/guardrails.py`, `backend/app/sql_safety/`, `docs/guardrails.md` |
 | Place resolution (longest match, uncertain compass districts) | `backend/app/semantic/geography.py`, `backend/app/nl_to_sql/pipeline.py` |
 | Code glossary, standard regions and domain rules | `backend/GOVERNANCE.md` (§11) |
