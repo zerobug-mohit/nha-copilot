@@ -55,6 +55,7 @@ from sqlglot import exp
 
 from app.config import get_settings
 from app.graph import sql_verify as V
+from app.semantic import probe_cache
 from app.semantic import profile as P
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,8 @@ def _determined_by(bq, key: str, by: tuple[str, ...], used: tuple[str, ...]) -> 
     if not extra:
         return True
     ck = (key, by, extra)
+    if ck not in _fd_cache and (hit := probe_cache.get("determined", ck)) is not None:
+        _fd_cache[ck] = bool(hit)
     if ck not in _fd_cache:
         ref = get_settings().table_ref(key)
         by_sql = ", ".join(f"`{c}`" for c in by)
@@ -78,6 +81,7 @@ def _determined_by(bq, key: str, by: tuple[str, ...], used: tuple[str, ...]) -> 
         if not res.ok or not res.rows:
             return False
         _fd_cache[ck] = int(res.rows[0].get("bad") or 0) == 0
+        probe_cache.put("determined", ck, _fd_cache[ck])
     return _fd_cache[ck]
 
 
