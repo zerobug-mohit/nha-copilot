@@ -189,7 +189,8 @@ export interface Interpretation {
 export interface ClarifyPayload {
   type: "clarify";
   message?: string;
-  questions: { question: string; options: string[] }[];
+  /** multi: the options combine (pick any), decided by the backend (graph/choice.py). */
+  questions: { question: string; options: string[]; multi?: boolean }[];
   interpretation?: Interpretation;
 }
 
