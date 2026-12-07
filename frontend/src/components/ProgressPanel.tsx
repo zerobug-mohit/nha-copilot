@@ -1,6 +1,5 @@
 import { useState } from "react";
 import type { StepEvent } from "../api";
-import { withUpcoming, type ShownStep } from "../lib/progress";
 
 /** Merge a step event into the list: same id updates in place, new id appends. */
 export function mergeStep(steps: StepEvent[], ev: StepEvent): StepEvent[] {
@@ -11,9 +10,7 @@ export function mergeStep(steps: StepEvent[], ev: StepEvent): StepEvent[] {
   return next;
 }
 
-function StatusIcon({ status }: { status: ShownStep["status"] }) {
-  if (status === "pending")
-    return <span className="mt-0.5 inline-block h-3.5 w-3.5 shrink-0 rounded-full border-2 border-line" />;
+function StatusIcon({ status }: { status: StepEvent["status"] }) {
   if (status === "running")
     return (
       <span className="mt-0.5 inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-brand/25 border-t-brand" />
@@ -37,56 +34,66 @@ function StatusIcon({ status }: { status: ShownStep["status"] }) {
 /**
  * Live view of what the co-pilot is doing. Collapsed by default — also while
  * the turn runs — showing only the current step on one line; the user can
- * expand it to see every step. It never opens or closes on its own.
+ * expand it to see the steps so far (done and running — never the ones ahead,
+ * which made the wait feel longer). It never opens or closes on its own.
  */
 export default function ProgressPanel({
   steps,
   active,
+  paused = false,
 }: {
   steps: StepEvent[];
   active: boolean;
+  /** The turn is waiting for the user (a question or the confirm card). */
+  paused?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const shown = withUpcoming(steps, active);
-  if (!shown.length) return null;
+  if (!steps.length) return null;
 
   const running = [...steps].reverse().find((s) => s.status === "running");
-  const waiting = steps.some((s) => s.status === "waiting");
+  const waiting = paused || steps.some((s) => s.status === "waiting");
   const latest = steps[steps.length - 1];
   const summary = active
-    ? running?.label ?? (waiting ? "Waiting for your input" : latest?.label ?? "Working…")
+    ? (paused ? "Waiting for your input" : running?.label ?? latest?.label ?? "Working…")
     : `Worked through ${steps.length} step${steps.length === 1 ? "" : "s"}`;
-  const detail = active && running?.detail ? running.detail : "";
+  const detail = active && !paused && running?.detail ? running.detail : "";
+  // With a single step the list would only repeat the header line: nothing to expand yet.
+  const canExpand = steps.length > 1;
+  const expanded = open && canExpand;
 
   return (
     <div className="mb-2 rounded-lg border border-line bg-surface-alt/60">
       <button
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-medium text-ink-muted hover:text-ink"
-        aria-expanded={open}
+        onClick={() => canExpand && setOpen((o) => !o)}
+        disabled={!canExpand}
+        className={`flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-medium text-ink-muted ${
+          canExpand ? "hover:text-ink" : "cursor-default"
+        }`}
+        aria-expanded={canExpand ? expanded : undefined}
       >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`}>
-          <path d="M9 6l6 6-6 6" />
-        </svg>
-        {active && running && (
+        {canExpand && (
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={`shrink-0 transition-transform ${expanded ? "rotate-90" : ""}`}>
+            <path d="M9 6l6 6-6 6" />
+          </svg>
+        )}
+        {active && running && !paused && (
           <span className="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-brand/25 border-t-brand" />
         )}
-        {active && !running && waiting && <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-gold" />}
+        {active && (paused || (!running && waiting)) && <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-gold" />}
         <span className="min-w-0 truncate">
-          <span className={active && running ? "shimmer-text" : ""}>{summary}</span>
-          {detail && !open && <span className="ml-1.5 font-normal text-ink-muted/80">· {detail}</span>}
+          <span className={active && running && !paused ? "shimmer-text" : ""}>{summary}</span>
+          {detail && !expanded && <span className="ml-1.5 font-normal text-ink-muted/80">· {detail}</span>}
         </span>
       </button>
-      {open && (
+      {expanded && (
         <ol className="space-y-1.5 border-t border-line px-3 py-2.5">
-          {shown.map((s) => (
+          {steps.map((s) => (
             <li key={s.id} className="flex gap-2 text-[12.5px] animate-in">
               <StatusIcon status={s.status} />
               <div className="min-w-0">
                 <div
                   className={
                     s.status === "running" ? "shimmer-text font-medium text-ink"
-                    : s.status === "pending" ? "text-ink-muted/70"
                     : "text-ink"
                   }
                 >
