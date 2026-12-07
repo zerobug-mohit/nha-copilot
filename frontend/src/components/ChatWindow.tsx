@@ -12,7 +12,6 @@ import {
 } from "../api";
 import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
 import Avatar from "./Avatar";
-import UnitsToggle from "./UnitsToggle";
 import { applySuggestion, suggest } from "../lib/suggest";
 import Explorer from "./Explorer";
 import MessageBubble, { type ChatMessage, type TurnState } from "./MessageBubble";
@@ -250,7 +249,6 @@ export default function ChatWindow({
           ))}
         </div>
         <div className="flex items-center gap-3">
-          <UnitsToggle />
           <WeeklyReport token={token} />
           <span className="hidden rounded-full border border-line bg-surface-alt px-2.5 py-0.5 text-[11px] font-medium text-ink-muted sm:inline">
             {username} · {ROLE_LABEL[role] ?? role}

@@ -396,7 +396,7 @@ posted the solid teal sparkle badge returns. What we learned getting there:
 
 ### Answer extras that never change the answer
 
-Six additions around an answer. Each was built so it adds no time to the
+Five additions around an answer, plus lakh/crore number formatting. Each was built so it adds no time to the
 answer and does not change how it is made. "Full pipeline" below means a click
 sends a plain question that goes through every step, the confirm card and the
 guardrails, exactly as if it were typed.
@@ -405,7 +405,7 @@ guardrails, exactly as if it were typed.
 |---|---|---|
 | **"Try asking" buttons on refusals** (guardrail and out-of-scope replies) | Fixed example questions from code, valid for every role; a click uses the full pipeline | `guardrails.EXAMPLES`, `nodes.finish` |
 | **👍 / 👎 with optional reason** | Saved after the answer through its own endpoint (`POST /feedback`), linked to the answer's query-log id; users can rate only their own answers; admins read `GET /feedback` | `query_log/`, `FeedbackBar.tsx` |
-| **Lakh / crore or million** (header toggle) | Changes only numbers the interface draws (tables, tiles, chart labels and tooltips); the model's written text is never rewritten | `lib/units.ts` |
+| **Lakh / crore everywhere** (45,91,910 · 45.9L · 1.5Cr) | Changes only numbers the interface draws (tables, tiles, chart labels and tooltips); the model's written text is never rewritten. A switch to million was built and dropped at the user's request | `lib/totals.ts` (`fmtNum`), `lib/chartEngine.ts` (`compact`) |
 | **Follow-up buttons** (*Break down by district*, *Show the monthly trend*, *Top 10 only*) | Chosen by code from the result's shape, so there is no model call; options the role can't use are hidden; a click uses the full pipeline | `lib/followups.ts` |
 | **Place and measure suggestions while typing** | One list loaded at login (`GET /meta/places`; states only for viewers); matching happens in the browser with no request per keystroke; a district whose name exists in two states is written with its state, and the tool may still confirm which one | `lib/suggest.ts`, `meta/router.py` |
 | **Headline tile for one-number answers, with "▲ x% vs previous period"** | Loaded after the answer is shown; uses the stored query of the user's own answer. Offered only when like-for-like: whole calendar months, data complete for both periods in every table the query reads, the query's only date logic is the period's own dates, and the rewritten query passes the validator, guardrails and role check. Otherwise the tile shows just the number. Verified against an independently written query on BigQuery | `chat/compare.py`, `HeadlineTile.tsx` |
@@ -668,7 +668,7 @@ harnesses.
 | Plain language for users (no table/column names) | `backend/app/graph/plain.py`, `frontend/src/lib/chartEngine.ts` (`pretty`) |
 | Progress view (collapsed, current step only) | `frontend/src/components/ProgressPanel.tsx` |
 | Thinking orb while a turn is live, badge after | `frontend/src/components/Avatar.tsx` |
-| Answer extras: feedback, follow-ups, suggestions, headline tile, number style | `frontend/src/lib/{followups,suggest,units}.ts`, `backend/app/chat/compare.py`, `backend/app/meta/` |
+| Answer extras: feedback, follow-ups, suggestions, headline tile | `frontend/src/lib/{followups,suggest}.ts`, `backend/app/chat/compare.py`, `backend/app/meta/` |
 | Guardrails (input guard, read-only, no bulk / personal data, on-topic replies) | `backend/app/guardrails.py`, `backend/app/sql_safety/`, `docs/guardrails.md` |
 | Place resolution (longest match, uncertain compass districts) | `backend/app/semantic/geography.py`, `backend/app/nl_to_sql/pipeline.py` |
 | Code glossary, standard regions and domain rules | `backend/GOVERNANCE.md` (§11) |

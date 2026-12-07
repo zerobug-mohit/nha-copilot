@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { fetchCompare, type Compare } from "../api";
 import { pretty } from "../lib/chartEngine";
 import { fmtNum } from "../lib/totals";
-import { useUnits } from "../lib/units";
 
 /** The single number of an answer, large — when the answer is one number. */
 export function singleNumber(columns: string[], rows: Record<string, unknown>[]): { label: string; value: number } | null {
@@ -28,7 +27,6 @@ export default function HeadlineTile({
   queryId?: string;
   token?: string;
 }) {
-  useUnits();
   const [cmp, setCmp] = useState<Compare | null>(null);
   useEffect(() => {
     if (!queryId || !token) return;
