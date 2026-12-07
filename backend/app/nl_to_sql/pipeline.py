@@ -20,6 +20,7 @@ from app.nl_to_sql.client import get_llm_client
 from app.nl_to_sql.prompt_builder import build_user_prompt, load_system_prompt
 from app.semantic.geography import get_geography
 from app.semantic.time_resolver import get_time_resolver
+from app.config import get_settings
 from app.sql_safety.rbac_filter import check_rbac
 from app.sql_safety.validator import validate_sql
 
@@ -200,7 +201,7 @@ def run_turn(
 
     # ---- Step 6: execution (with one corrective retry on error) ----
     bq = get_bigquery_client()
-    result = bq.run_select(sql)
+    result = bq.run_select(sql, max_rows=get_settings().bq_max_result_rows)
     if not result.ok:
         logger.warning("Execution error, attempting one corrective retry: %s", result.error)
         fixed = _retry_sql(llm, system_prompt, user_prompt, sql, result.error, role)
@@ -265,7 +266,7 @@ def _retry_sql(llm, system_prompt, user_prompt, bad_sql, error, role):
         return None
     if not validate_sql(sql2).ok or not check_rbac(sql2, role).allowed:
         return None
-    result2 = get_bigquery_client().run_select(sql2)
+    result2 = get_bigquery_client().run_select(sql2, max_rows=get_settings().bq_max_result_rows)
     return (sql2, result2)
 
 

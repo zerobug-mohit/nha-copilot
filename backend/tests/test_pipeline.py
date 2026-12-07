@@ -44,7 +44,7 @@ def test_full_success_path(monkeypatch):
         )
     )
     fake_bq = type(
-        "BQ", (), {"run_select": lambda self, sql: QueryResult(columns=["facilities"], rows=[{"facilities": 1000}], row_count=1)}
+        "BQ", (), {"run_select": lambda self, sql, max_rows=None: QueryResult(columns=["facilities"], rows=[{"facilities": 1000}], row_count=1)}
     )()
     monkeypatch.setattr(pipeline, "get_bigquery_client", lambda: fake_bq)
     r = pipeline.run_turn(

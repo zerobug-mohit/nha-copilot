@@ -27,7 +27,8 @@ checkable steps and gives each step only the governance it needs.
 ## The flow
 
 ```
-resolve ─▶ ground ─▶ understand ─┬─ chat / out of scope ─────────────────▶ finish
+guard ─┬─ breaks a guardrail ─▶ finish (fixed reply; no model, no BigQuery)
+       └─▶ resolve ─▶ ground ─▶ understand ─┬─ chat / out of scope ───▶ finish
                                  ├─ unsure ─▶ ask_clarify (PAUSE) ─▶ ground ─▶ understand
                                  └─ reason ─┬─ readings differ ─▶ ask_clarify (PAUSE) ─▶ ground …
                                             └─ clear ─▶ confirm (PAUSE) ─┬─ "not quite" ─▶ ground
@@ -46,6 +47,7 @@ database, not on a guess the data later contradicts.
 
 | Step | Kind | What it does |
 |---|---|---|
+| `guard` | code | Guardrails on the message before anything else (`app/guardrails.py`, `docs/guardrails.md`): no SQL/code, no edits, no bulk data, no personal data, no instruction override, length limit |
 | `resolve` | code | Place names → LGD codes, time phrases → date ranges |
 | `ground` | LLM + code | Links each restricting phrase to **real stored values** (see "Knowing the data" below); unverifiable phrases become evidence-based questions; runs before `understand` |
 | `understand` | LLM | Intent; interpretation (metric, where, period, breakdown, filters); only the ambiguities that change the answer; knows the caller's role |
@@ -77,6 +79,7 @@ violation returns the access message without running anything.
 | `sql_verify.py` | Data-aware SQL checks: literals, invented periods, fan-out, join coverage, grounded-filter coverage, empty-result diagnosis |
 | `sql_fix.py` | Code repairs applied before the checks: lookup joins made one row per key (proven by a data probe), CTE aliases used as tables, LIMITs nobody asked for; and after a database error: a column missing from a CTE (proven on the CTE's own rows) |
 | `plain.py` | Plain language for users: rewrites table/column names and SQL fragments in every step, card and answer |
+| `../guardrails.py` | The guardrail list (`RULES`), the input guard, the off-topic check and the raw-row cap (see `docs/guardrails.md`) |
 | `speculate.py` | Work ahead while the confirm card waits: plan → write_sql → check_sql run in the background on the card's exact state; after "yes" each is reused only if the graph's state is identical (sha256), else run live |
 | `../semantic/profile.py` | The data profile (real values, date ranges, row counts) built from BigQuery |
 
@@ -208,6 +211,7 @@ still understood in context.
 | `CLARIFY_MAX_ROUNDS` | `2` | Rounds of clarifying questions before confirming |
 | `CLARIFY_REASONING` | `true` | The `reason` step: list the readings, ask when they give different numbers |
 | `CLARIFY_LATE_MAX_ROUNDS` | `2` | Questions allowed after confirmation (planning doubt, rescue after failed attempts) |
+| `BQ_MAX_RESULT_ROWS` / `GUARD_MAX_LIST_ROWS` / `GUARD_MAX_MESSAGE_CHARS` | `2000` / `100` / `1000` | Guardrail limits (`docs/guardrails.md`) |
 | `PRECOMPUTE_ON_CONFIRM` | `true` | Work ahead while the confirm card waits (`graph/speculate.py`) |
 | `LLM_CACHE` | `true` | Reuse model replies for an identical prompt from a turn that ended with an answer (`nl_to_sql/llm_cache.py`); the query always runs live |
 | `LLM_CACHE_PATH` / `LLM_CACHE_TTL_HOURS` | `llm_cache.sqlite` / `168` | Where replies are kept; how long (a data-profile rebuild also starts afresh) |

@@ -63,8 +63,8 @@ def chat_stream(
                 q.put((event, data))
         except Exception as exc:  # noqa: BLE001
             logger.exception("chat stream failed")
-            q.put(("error", {"message": "Something went wrong while answering. Please try again.",
-                             "detail": str(exc)[:300]}))
+            # Guardrail G10: no internals (stack traces, server errors) reach the user.
+            q.put(("error", {"message": "Something went wrong while answering. Please try again."}))
         finally:
             q.put(_DONE)
 

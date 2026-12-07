@@ -32,7 +32,7 @@ class BQ:
     def __init__(self, unique=None, exists=True, count=0):
         self.unique, self.exists, self.count, self.ran = unique or {}, exists, count, []
 
-    def run_select(self, sql):
+    def run_select(self, sql, max_rows=None):
         self.ran.append(sql)
         if "COUNT(DISTINCT" in sql:
             n, d = self.unique.get(next((k for k in self.unique if k in sql), ""), (10, 10))
@@ -170,7 +170,7 @@ class CovBQ:
     def __init__(self, hit, n):
         self.hit, self.n = hit, n
 
-    def run_select(self, sql):
+    def run_select(self, sql, max_rows=None):
         return QueryResult(columns=["hit", "n"], rows=[{"hit": self.hit, "n": self.n}])
 
 
@@ -248,7 +248,7 @@ class _RangeBQ:
     def __init__(self, lo, hi):
         self.lo, self.hi, self.ran = lo, hi, []
 
-    def run_select(self, sql):
+    def run_select(self, sql, max_rows=None):
         from app.db.bigquery_client import QueryResult
         self.ran.append(sql)
         if "MIN(" in sql.upper():

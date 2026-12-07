@@ -27,6 +27,7 @@ class QueryResult:
     row_count: int = 0
     bytes_processed: int | None = None
     error: str | None = None
+    truncated: bool = False  # more rows existed than max_rows allowed
 
     @property
     def ok(self) -> bool:
@@ -86,14 +87,23 @@ class BigQueryClient:
         except GoogleAPIError as exc:
             return QueryResult(error=str(exc))
 
-    def run_select(self, sql: str) -> QueryResult:
-        """Execute a validated SELECT and return rows as dicts.
+    def run_select(self, sql: str, max_rows: int | None = None) -> QueryResult:
+        """Execute a SELECT and return rows as dicts.
 
-        Callers MUST pass SQL that has already gone through the safety validator.
-        A maximum_bytes_billed cap protects against runaway scans.
+        Guardrails that hold for every caller: the SQL is re-checked here to be
+        one read-only SELECT (G2), a maximum_bytes_billed cap stops runaway
+        scans (G9), and with max_rows at most that many rows are read (G3).
+        Queries written for a user's question are validated in full before
+        they get here (sql_safety.validator, user_query=True).
         """
         from google.cloud import bigquery
 
+        from app.sql_safety.validator import validate_sql
+
+        check = validate_sql(sql, user_query=False)
+        if not check.ok:
+            logger.warning("guardrails: query refused at the BigQuery layer: %s", check.reason)
+            return QueryResult(error=f"Refused: {check.reason}")
         try:
             client = self._get_client()
             job_config = bigquery.QueryJobConfig(
@@ -101,14 +111,18 @@ class BigQueryClient:
                 maximum_bytes_billed=self._settings.bq_max_bytes_billed,
             )
             job = client.query(sql, job_config=job_config)
-            iterator = job.result()  # waits for completion
+            iterator = job.result(max_results=max_rows + 1 if max_rows else None)  # waits
             columns = [f.name for f in iterator.schema]
             rows = [dict(row.items()) for row in iterator]
+            truncated = bool(max_rows) and len(rows) > max_rows
+            if truncated:
+                rows = rows[:max_rows]
             return QueryResult(
                 columns=columns,
                 rows=rows,
                 row_count=len(rows),
                 bytes_processed=job.total_bytes_processed,
+                truncated=truncated,
             )
         except GoogleAPIError as exc:
             logger.warning("BigQuery execution error: %s", exc)

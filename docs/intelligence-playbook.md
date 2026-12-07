@@ -505,6 +505,30 @@ merging steps, trimming prompts. Tried and rejected because it gave nothing on
 the local server: reordering prompts for prefix caching (Gemma's sliding-window
 attention defeats llama.cpp's prompt reuse).
 
+## Principle 10 — Guardrails in code, in layers, tested both ways
+
+The full list (G1–G13) and how each is enforced: `docs/guardrails.md`. What
+shaped it:
+
+- **Never trust the model with a rule that must always hold.** Every
+  guardrail is code. Prompts can be talked around, and a different model (26B
+  at LTI) behaves differently, but code does not. Prompts were left unchanged,
+  so accuracy and the reply cache are unaffected.
+- **Stop it early, stop it again at the bottom.** A `guard` step refuses SQL
+  or code, edit and delete requests, bulk-data and personal-data requests, and
+  attempts to override the instructions, before any model sees the message.
+  The SQL layer then enforces read-only, the table allowlist, no `SELECT *` on
+  a table and row caps, for every caller (chat, Explorer, weekly report), in
+  case a model writes something it should not.
+- **Refusals are helpful.** Each refusal says what the tool *can* do. A refused
+  reply keeps the question card open.
+- **Over-blocking is a failure.** Patterns are narrow, with exclusions for
+  analysis wording: "remove Bihar *from the comparison*", questions with "how
+  many / kitne", a scope after "all data" ("… for Bihar by month"). The tests
+  include 40 lookalike questions that must pass, and every eval question.
+- **Bulk data is stopped by shape, not just words.** Raw-row results are cut to
+  100 rows and every answer to 2,000. A dump cannot slip through by phrasing.
+
 ## Small-model habits to design for
 
 Seen repeatedly with Gemma-class models; each has a guard above.
@@ -616,6 +640,7 @@ harnesses.
 | Plain language for users (no table/column names) | `backend/app/graph/plain.py`, `frontend/src/lib/chartEngine.ts` (`pretty`) |
 | Progress view (collapsed, current step only) | `frontend/src/components/ProgressPanel.tsx` |
 | Thinking orb while a turn is live, badge after | `frontend/src/components/Avatar.tsx` |
+| Guardrails (input guard, read-only, no bulk / personal data, on-topic replies) | `backend/app/guardrails.py`, `backend/app/sql_safety/`, `docs/guardrails.md` |
 | Place resolution (longest match, uncertain compass districts) | `backend/app/semantic/geography.py`, `backend/app/nl_to_sql/pipeline.py` |
 | Code glossary, standard regions and domain rules | `backend/GOVERNANCE.md` (§11) |
 | Evals | `backend/scripts/hard_eval.py`, `backend/scripts/ambiguity_eval.py` |
