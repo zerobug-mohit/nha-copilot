@@ -2,9 +2,9 @@ import { columnTotals, formatTotal } from "./totals";
 import { pretty } from "./chartEngine";
 
 // Brand palette (ARGB for ExcelJS, no leading #).
-const TEAL = "FF0F7C8B";
-const TEAL_LIGHT = "FFE8F3F5";
-const INK = "FF233139";
+const NAVY = "FF264488";
+const NAVY_LIGHT = "FFEEF2FA";
+const INK = "FF111827";
 const MUTED = "FF6A7B83";
 const LINE = "FFE2E7EA";
 const FONT = "Trebuchet MS";
@@ -63,7 +63,7 @@ export async function exportToExcel(opts: {
     const cell = header.getCell(i + 1);
     cell.value = pretty(c);
     cell.font = { name: FONT, bold: true, color: { argb: "FFFFFFFF" } };
-    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: TEAL } };
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: NAVY } };
     cell.alignment = { vertical: "middle" };
     cell.border = { bottom: { style: "thin", color: { argb: LINE } } };
   });
@@ -79,7 +79,7 @@ export async function exportToExcel(opts: {
       cell.value = num !== null ? num : labelFor ? labelFor(c, raw) : raw == null ? "" : String(raw);
       cell.font = { name: FONT, color: { argb: INK } };
       if (num !== null) cell.numFmt = "#,##0.##";
-      if (ri % 2 === 1) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: TEAL_LIGHT } };
+      if (ri % 2 === 1) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: NAVY_LIGHT } };
     });
   });
 
@@ -93,7 +93,7 @@ export async function exportToExcel(opts: {
       cell.value = t !== null ? t : ci === 0 ? "Total" : "";
       cell.font = { name: FONT, bold: true, color: { argb: INK } };
       if (t !== null) cell.numFmt = "#,##0.##";
-      cell.border = { top: { style: "medium", color: { argb: TEAL } } };
+      cell.border = { top: { style: "medium", color: { argb: NAVY } } };
     });
   }
 

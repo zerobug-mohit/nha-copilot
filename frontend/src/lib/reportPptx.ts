@@ -2,10 +2,10 @@ import type { WeeklyReport } from "../api";
 
 // Editable PowerPoint weekly ABDM report in the app's design language.
 
-const BRAND = "0F7C8B";
-const BRAND_DARK = "0A5B66";
-const BRAND_LIGHT = "E8F3F5";
-const INK = "233139";
+const BRAND = "264488";
+const BRAND_DARK = "1B346E";
+const BRAND_LIGHT = "EEF2FA";
+const INK = "111827";
 const MUTED = "6A7B83";
 const GREEN = "2F9E44";
 const RED = "A52C2C";

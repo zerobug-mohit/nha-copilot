@@ -3,18 +3,19 @@ export default {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
-      // Design tokens lifted from the OxyCost design system.
+      // "Modern AI chat" palette with ABDM navy as the one accent (PRODUCT.md:
+      // part of the ABDM family). Text tones meet 4.5:1 on white.
       colors: {
-        bg: "#f4f6f7",
+        bg: "#ffffff",
         surface: "#ffffff",
-        "surface-alt": "#f0f3f4",
-        line: { DEFAULT: "#e2e7ea", strong: "#cfd7db" },
-        ink: { DEFAULT: "#233139", muted: "#6a7b83", faint: "#9aa8ae" },
+        "surface-alt": "#f4f5f7",
+        line: { DEFAULT: "#e5e7eb", strong: "#d1d5db" },
+        ink: { DEFAULT: "#111827", muted: "#4b5563", faint: "#6b7280" },
         brand: {
-          DEFAULT: "#0f7c8b",
-          dark: "#0a5b66",
-          mid: "#1597a8",
-          light: "#e8f3f5",
+          DEFAULT: "#264488", // ABDM navy
+          dark: "#1b346e",
+          mid: "#3a5ba3",
+          light: "#eef2fa",
         },
         gold: { DEFAULT: "#b08400", bg: "#fcf8ea", border: "#e3cf8f" },
         danger: { DEFAULT: "#a52c2c", bg: "#fbeded", border: "#e6b0b0" },
@@ -23,7 +24,7 @@ export default {
         info: { bg: "#eef4f6" },
       },
       fontFamily: {
-        sans: ['"Trebuchet MS"', '"Segoe UI"', "Tahoma", "sans-serif"],
+        sans: ["Inter", "system-ui", '"Segoe UI"', "Roboto", '"Noto Sans Devanagari"', "sans-serif"],
         mono: ['"Cascadia Code"', "Consolas", "Menlo", "monospace"],
       },
       borderRadius: {
@@ -32,8 +33,8 @@ export default {
         lg: "12px",
       },
       boxShadow: {
-        soft: "0 1px 2px rgba(35, 49, 57, .05)",
-        pop: "0 4px 18px rgba(35, 49, 57, .12)",
+        soft: "0 1px 2px rgba(17, 24, 39, .06)",
+        pop: "0 4px 18px rgba(17, 24, 39, .10)",
       },
     },
   },

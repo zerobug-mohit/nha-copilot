@@ -12,6 +12,9 @@ import {
 } from "../api";
 import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
 import Avatar from "./Avatar";
+import nhaLogo from "../assets/logos/nha.svg";
+import abdmLogo from "../assets/logos/abdm.png";
+import copilotMark from "../assets/logos/copilot-mark.svg";
 import { applySuggestion, suggest } from "../lib/suggest";
 import Explorer from "./Explorer";
 import MessageBubble, { type ChatMessage, type TurnState } from "./MessageBubble";
@@ -48,6 +51,7 @@ export default function ChatWindow({
   // Ref, not state: stream callbacks need the latest id between renders.
   const sessionIdRef = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   // Place names for suggestions, loaded once (never blocks the chat if it fails).
   const [places, setPlaces] = useState<Places>(NO_PLACES);
   useEffect(() => {
@@ -218,47 +222,72 @@ export default function ChatWindow({
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <header className="flex items-center justify-between border-b border-line bg-surface px-5 py-3">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded bg-brand text-[11px] font-bold text-white">
-            NHA
+      <header className="border-b border-line bg-surface">
+        <div className="flex h-14 items-center gap-3 px-3.5 sm:h-16 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5">
+            <img src={nhaLogo} alt="National Health Authority" className="h-[26px] w-auto sm:h-[34px]" />
+            <span className="h-6 w-px bg-line sm:h-8" aria-hidden />
+            <img src={abdmLogo} alt="Ayushman Bharat Digital Mission" className="h-7 w-auto sm:h-9" />
+            <div className="min-w-0 pl-0.5">
+              <h1 className="truncate text-[13.5px] font-semibold leading-tight text-ink sm:text-[15px]">
+                NHA Analytics Co-Pilot
+              </h1>
+              <p className="hidden text-[12px] leading-tight text-ink-faint sm:block">
+                ABDM digital-adoption analytics
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-sm font-semibold leading-tight text-ink">
-              NHA Analytics Co-Pilot
-            </h1>
-            <p className="text-[11px] leading-tight text-ink-faint">
-              ABDM digital-adoption analytics
-            </p>
-          </div>
-        </div>
-        <div className="flex overflow-hidden rounded-full border border-line text-[13px]">
-          {([
-            { key: "chat", label: "Chat with Data" },
-            { key: "explorer", label: "Data Explorer" },
-          ] as const).map((t) => (
+          <TabSwitch tab={tab} onChange={setTab} className="mx-auto hidden md:flex" />
+          <div className="ml-auto flex items-center gap-2.5 md:ml-0">
+            <div className="hidden sm:block">
+              <WeeklyReport token={token} />
+            </div>
+            <span className="hidden rounded-full bg-surface-alt px-3 py-1 text-[12.5px] text-ink-muted lg:inline">
+              {username} · {ROLE_LABEL[role] ?? role}
+            </span>
             <button
-              key={t.key}
-              onClick={() => setTab(t.key)}
-              className={`px-4 py-1.5 font-medium transition ${
-                tab === t.key ? "bg-brand text-white" : "bg-surface text-ink-muted hover:bg-brand-light"
-              }`}
+              onClick={onLogout}
+              className="hidden text-[13px] font-medium text-brand transition hover:text-brand-dark sm:inline"
             >
-              {t.label}
+              Sign out
             </button>
-          ))}
+            {/* Phones: the role and Sign out live in a small menu */}
+            <div className="relative sm:hidden">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((o) => !o)}
+                aria-label="Menu"
+                aria-expanded={menuOpen}
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:bg-surface-alt"
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M4 7h16M4 12h16M4 17h16" />
+                </svg>
+              </button>
+              {menuOpen && (
+                <>
+                  <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
+                  <div className="absolute right-0 z-20 mt-2 w-56 rounded-lg border border-line bg-surface p-1.5 shadow-pop animate-in">
+                    <div className="px-3 py-2 text-[12.5px] text-ink-muted">
+                      {username} · {ROLE_LABEL[role] ?? role}
+                    </div>
+                    <div className="px-1.5 py-1">
+                      <WeeklyReport token={token} />
+                    </div>
+                    <button
+                      onClick={onLogout}
+                      className="w-full rounded-md px-3 py-2 text-left text-[13.5px] font-medium text-brand hover:bg-surface-alt"
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         </div>
-        <div className="flex items-center gap-3">
-          <WeeklyReport token={token} />
-          <span className="hidden rounded-full border border-line bg-surface-alt px-2.5 py-0.5 text-[11px] font-medium text-ink-muted sm:inline">
-            {username} · {ROLE_LABEL[role] ?? role}
-          </span>
-          <button
-            onClick={onLogout}
-            className="text-[12px] font-medium text-brand transition hover:text-brand-dark"
-          >
-            Sign out
-          </button>
+        <div className="px-3.5 pb-2.5 md:hidden">
+          <TabSwitch tab={tab} onChange={setTab} className="flex w-full" stretch />
         </div>
       </header>
 
@@ -275,29 +304,30 @@ export default function ChatWindow({
       ) : (
         <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-hidden">
       {/* Messages */}
-      <main className="flex-1 space-y-4 overflow-y-auto px-5 py-5">
+      <main className="flex-1 space-y-5 overflow-y-auto px-3.5 py-5 sm:px-5">
         {messages.length === 0 && (
-          <div className="mx-auto max-w-lg pt-8">
-            <div className="rounded-lg border border-line bg-surface p-5 shadow-soft">
-              <h2 className="text-sm font-semibold text-ink">Ask a question</h2>
-              <p className="mt-1 text-[13px] text-ink-muted">
-                Plain English works — the co-pilot picks the right ABDM data
-                (registrations, ABHA, linking, or transactions) and shows the SQL it used.
-              </p>
-              <div className="mt-4 grid gap-2">
-                {SUGGESTIONS.map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => submit(s)}
-                    className="group flex items-center justify-between rounded border border-line bg-surface px-3 py-2 text-left text-[13px] text-ink transition-all duration-150 hover:-translate-y-0.5 hover:border-brand hover:bg-brand-light/40 hover:shadow-soft active:translate-y-0"
-                  >
-                    <span>{s}</span>
-                    <span className="text-ink-faint transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-brand">
-                      →
-                    </span>
-                  </button>
-                ))}
-              </div>
+          <div className="mx-auto max-w-[620px] pt-10 text-center sm:pt-20">
+            <img src={copilotMark} alt="NHA Analytics Co-Pilot" className="mx-auto mb-4 h-20 w-20 sm:h-24 sm:w-24" draggable={false} />
+            <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-ink sm:text-[26px]">
+              Ask about ABDM adoption data
+            </h2>
+            <p className="mx-auto mt-1.5 max-w-[52ch] text-[14.5px] text-ink-muted">
+              Plain English, हिंदी or Hinglish. The co-pilot picks the right data, asks when something is
+              unclear, and shows the query it used.
+            </p>
+            <div className="mt-7 grid gap-2.5 text-left sm:grid-cols-2">
+              {SUGGESTIONS.map((s) => (
+                <button
+                  key={s}
+                  onClick={() => submit(s)}
+                  className="group flex items-start justify-between gap-2 rounded-xl border border-line bg-surface px-3.5 py-3 text-left text-[14px] text-ink-muted transition hover:border-brand/50 hover:bg-brand-light/50 hover:text-ink"
+                >
+                  <span>{s}</span>
+                  <svg className="mt-0.5 shrink-0 text-ink-faint transition group-hover:translate-x-0.5 group-hover:text-brand" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M5 12h14M13 6l6 6-6 6" />
+                  </svg>
+                </button>
+              ))}
             </div>
           </div>
         )}
@@ -331,7 +361,7 @@ export default function ChatWindow({
       </main>
 
       {/* Composer */}
-      <footer className="border-t border-line bg-surface px-5 py-3">
+      <footer className="bg-surface px-3 pb-3 pt-2 sm:px-5">
         {hints.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[12px]" aria-label="Suggestions">
             {hints.map((h, i) => (
@@ -354,7 +384,7 @@ export default function ChatWindow({
             if (listening) stop();
             submit(input);
           }}
-          className="flex items-center gap-2"
+          className="flex items-center gap-1.5 rounded-[26px] border border-line-strong bg-surface py-1.5 pl-1.5 pr-1.5 shadow-pop transition focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/15"
         >
           {voiceSupported && (
             <button
@@ -362,10 +392,10 @@ export default function ChatWindow({
               onClick={() => (listening ? stop() : start())}
               title={listening ? "Stop listening" : "Speak your question (English, हिंदी, or Hinglish)"}
               aria-label="Voice input"
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition ${
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
                 listening
-                  ? "border-danger bg-danger text-white pulse-glow"
-                  : "border-line-strong bg-surface text-ink-muted hover:border-brand hover:text-brand"
+                  ? "bg-danger text-white pulse-glow"
+                  : "text-ink-muted hover:bg-surface-alt hover:text-brand"
               }`}
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -375,8 +405,9 @@ export default function ChatWindow({
             </button>
           )}
           <input
-            className="flex-1 rounded-full border border-line-strong bg-surface px-4 py-2.5 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
-            placeholder={listening ? "Listening… speak now" : "Ask in English, हिंदी, or Hinglish — type or use the mic"}
+            className="min-w-0 flex-1 bg-transparent px-1.5 py-2 text-[14.5px] text-ink sm:px-2 sm:text-[15px] outline-none placeholder:text-ink-faint focus-visible:outline-none"
+            aria-label="Your question"
+            placeholder={listening ? "Listening… speak now" : "Ask in English, हिंदी or Hinglish"}
             value={input}
             maxLength={1000}
             onChange={(e) => setInput(e.target.value)}
@@ -390,17 +421,55 @@ export default function ChatWindow({
           <button
             type="submit"
             disabled={busy || !input.trim()}
-            className="rounded-full bg-brand px-5 py-2.5 text-sm font-semibold text-white shadow-soft transition-all duration-150 hover:bg-brand-dark hover:shadow-pop active:scale-95 disabled:scale-100 disabled:opacity-50"
+            className="flex shrink-0 items-center gap-1.5 rounded-full bg-brand px-4 py-2 text-sm font-semibold text-white transition-all duration-150 hover:bg-brand-dark active:scale-95 disabled:scale-100 disabled:opacity-40"
           >
             Send
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M5 12h14M13 6l6 6-6 6" />
+            </svg>
           </button>
         </form>
-        <p className="mt-1.5 text-center text-[11px] text-ink-muted" role="note">
+        <p className="mt-2 text-center text-[11.5px] text-ink-muted" role="note">
           AI-generated responses may contain inaccuracies. Please verify the results before taking actions.
         </p>
       </footer>
         </div>
       )}
+    </div>
+  );
+}
+
+
+/** "Chat with Data / Data Explorer" as a segmented control. */
+function TabSwitch({
+  tab,
+  onChange,
+  className = "",
+  stretch = false,
+}: {
+  tab: "chat" | "explorer";
+  onChange: (t: "chat" | "explorer") => void;
+  className?: string;
+  stretch?: boolean;
+}) {
+  return (
+    <div className={`rounded-[10px] bg-surface-alt p-[3px] ${className}`} role="tablist" aria-label="Section">
+      {([
+        { key: "chat", label: "Chat with Data" },
+        { key: "explorer", label: "Data Explorer" },
+      ] as const).map((t) => (
+        <button
+          key={t.key}
+          role="tab"
+          aria-selected={tab === t.key}
+          onClick={() => onChange(t.key)}
+          className={`rounded-lg px-4 py-1.5 text-[13.5px] font-medium transition ${stretch ? "flex-1" : ""} ${
+            tab === t.key ? "bg-surface text-brand shadow-soft" : "text-ink-muted hover:text-ink"
+          }`}
+        >
+          {t.label}
+        </button>
+      ))}
     </div>
   );
 }
