@@ -10,6 +10,9 @@ import type {
 import Avatar from "./Avatar";
 import ChartView from "./ChartView";
 import ConfirmCard from "./ConfirmCard";
+import { followUps } from "../lib/followups";
+import FeedbackBar from "./FeedbackBar";
+import HeadlineTile, { singleNumber } from "./HeadlineTile";
 import ProgressPanel from "./ProgressPanel";
 import ResultTable from "./ResultTable";
 import SqlViewer from "./SqlViewer";
@@ -44,6 +47,9 @@ export default function MessageBubble({
   onQuickReply,
   onClarify,
   onConfirm,
+  onFeedback,
+  role = "viewer",
+  token,
   isEditing = false,
   editingText = "",
   onStartEdit,
@@ -58,6 +64,11 @@ export default function MessageBubble({
   onQuickReply?: (text: string) => void;
   onClarify?: (index: number, answer: ClarifyAnswer, summary: string) => void;
   onConfirm?: (index: number, answer: ConfirmAnswer, summary: string) => void;
+  onFeedback?: (queryId: string, rating: "up" | "down", reason?: string) => Promise<void>;
+  /** The signed-in role: follow-ups it can't use are not offered. */
+  role?: string;
+  /** For the headline tile's after-the-answer comparison. */
+  token?: string;
   isEditing?: boolean;
   editingText?: string;
   onStartEdit?: (index: number) => void;
@@ -152,6 +163,7 @@ export default function MessageBubble({
   }
 
   const action = data?.action;
+  const headline = action === "answer" ? singleNumber(data?.columns ?? [], data?.rows ?? []) : null;
   const tone =
     action === "error"
       ? "border-danger-border bg-danger-bg"
@@ -168,9 +180,10 @@ export default function MessageBubble({
       ? { label: "Out of scope", cls: "bg-gold/10 text-gold" }
       : null;
 
-  // Example questions to offer for a "chat" reply — from options or question texts.
+  // Example questions to offer for a "chat" or "out of scope" reply (incl. guardrail
+  // refusals) — one click asks them, through the full pipeline like a typed question.
   const chatExamples =
-    action === "chat"
+    action === "chat" || action === "out_of_scope"
       ? (data?.options && data.options.length
           ? data.options
           : (data?.questions || []).map((q) => q.question)
@@ -209,7 +222,7 @@ export default function MessageBubble({
             </div>
           ) : null
         )}
-        {action === "chat" && onQuickReply && chatExamples.length > 0 && (
+        {(action === "chat" || action === "out_of_scope") && onQuickReply && chatExamples.length > 0 && (
           <div className="mt-2.5">
             <div className="mb-1 text-[11px] font-medium text-ink-faint">Try asking:</div>
             <div className="flex flex-wrap gap-1.5">
@@ -225,14 +238,38 @@ export default function MessageBubble({
             </div>
           </div>
         )}
-        {data?.chart && data.rows && data.rows.length > 1 ? (
+        {action === "answer" && headline ? (
+          <HeadlineTile label={headline.label} value={headline.value} queryId={data?.query_id} token={token} />
+        ) : data?.chart && data.rows && data.rows.length > 1 ? (
           <ChartView spec={data.chart} rows={data.rows} columns={data.columns} query={query} onDrill={onDrill} />
         ) : (
           data?.columns && data.rows && data.rows.length > 0 && (
             <ResultTable columns={data.columns} rows={data.rows} query={query} />
           )
         )}
+        {action === "answer" && onQuickReply && (() => {
+          const next = followUps(query, data?.columns ?? [], data?.rows ?? [], role, data?.context_chips ?? {});
+          return next.length > 0 ? (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-ink-faint">Next:</span>
+              {next.map((f) => (
+                <button
+                  key={f.label}
+                  type="button"
+                  title={f.question}
+                  onClick={() => onQuickReply(f.question)}
+                  className="rounded-full border border-brand/40 bg-brand-light px-3 py-1 text-[12px] font-medium text-brand-dark transition hover:bg-brand hover:text-white"
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          ) : null;
+        })()}
         {data?.sql && <SqlViewer sql={data.sql} />}
+        {action === "answer" && data?.query_id && onFeedback && (
+          <FeedbackBar onSend={(r, reason) => onFeedback(data.query_id as string, r, reason)} />
+        )}
       </div>
     </div>
   );

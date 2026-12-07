@@ -109,6 +109,18 @@ class GeographyResolver:
         self._split_parents: dict[str, list[dict]] = {}
         self._loaded = False
 
+    def places(self) -> dict[str, list]:
+        """Every state, and every current district with its state (canonical
+        LGD names only, no aliases) — for the input box's place suggestions."""
+        self.load()
+        states = sorted(set(self._state_name_by_code.values()))
+        seen: dict[int, dict] = {}
+        for entries in self._district_by_name.values():
+            for e in entries:
+                seen.setdefault(e["district_code"], {"name": e["district_name"], "state": e["state_name"]})
+        districts = sorted(seen.values(), key=lambda d: (d["name"], d["state"]))
+        return {"states": states, "districts": districts}
+
     # ---------- loading ----------
     def load(self) -> None:
         if self._loaded:

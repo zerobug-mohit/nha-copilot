@@ -33,6 +33,8 @@ export interface ChatResponse {
   questions?: { question: string; options: string[] }[];
   analysis?: { summary?: string; insights?: string[]; trends?: string[] } | null;
   context_chips: Record<string, string>;
+  /** Query-log id of this answer; the 👍/👎 refers to it. */
+  query_id?: string;
 }
 
 export async function login(username: string, password: string): Promise<LoginResponse> {
@@ -92,6 +94,47 @@ export async function fetchWeeklyReport(
   });
   if (!res.ok) throw new Error(`Report failed (${res.status}): ${await res.text()}`);
   return res.json();
+}
+
+/** Place names for suggestions (states; districts too for analyst and above). */
+export interface Places {
+  states: string[];
+  districts: { name: string; state: string }[];
+}
+export const NO_PLACES: Places = { states: [], districts: [] };
+
+export async function fetchPlaces(token: string): Promise<Places> {
+  const res = await fetch(url("/meta/places"), { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) return NO_PLACES; // suggestions are optional: never block the chat
+  return res.json();
+}
+
+/** Previous-period comparison for a one-number answer (only when like-for-like). */
+export interface Compare {
+  available: boolean;
+  previous_value?: number;
+  previous_label?: string;
+  change_pct?: number | null;
+}
+
+export async function fetchCompare(token: string, queryId: string): Promise<Compare> {
+  const res = await fetch(url("/chat/compare"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ query_id: queryId }),
+  });
+  if (!res.ok) return { available: false };
+  return res.json();
+}
+
+/** 👍/👎 on an answer (stored after the fact; never affects answers). */
+export async function sendFeedback(token: string, queryId: string, rating: "up" | "down", reason?: string) {
+  const res = await fetch(url("/feedback"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ query_id: queryId, rating, reason: reason ?? null }),
+  });
+  if (!res.ok) throw new Error(`Feedback failed (${res.status})`);
 }
 
 export interface ExplorerCard {

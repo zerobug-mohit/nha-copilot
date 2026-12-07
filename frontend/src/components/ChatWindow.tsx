@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  fetchPlaces,
+  NO_PLACES,
+  sendFeedback,
   streamChat,
+  type Places,
   type ChatResponse,
   type ClarifyAnswer,
   type ConfirmAnswer,
@@ -8,6 +12,8 @@ import {
 } from "../api";
 import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
 import Avatar from "./Avatar";
+import UnitsToggle from "./UnitsToggle";
+import { applySuggestion, suggest } from "../lib/suggest";
 import Explorer from "./Explorer";
 import MessageBubble, { type ChatMessage, type TurnState } from "./MessageBubble";
 import { mergeStep } from "./ProgressPanel";
@@ -43,6 +49,15 @@ export default function ChatWindow({
   // Ref, not state: stream callbacks need the latest id between renders.
   const sessionIdRef = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Place names for suggestions, loaded once (never blocks the chat if it fails).
+  const [places, setPlaces] = useState<Places>(NO_PLACES);
+  useEffect(() => {
+    let live = true;
+    fetchPlaces(token).then((p) => live && setPlaces(p)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [token]);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
   const [tab, setTab] = useState<"chat" | "explorer">("chat");
@@ -199,6 +214,8 @@ export default function ChatWindow({
     runStream(msg.id, { resume });
   }
 
+  // Word completion for the question box (places + measures), from the place list loaded above.
+  const hints = busy || listening ? [] : suggest(input, places);
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
@@ -233,6 +250,7 @@ export default function ChatWindow({
           ))}
         </div>
         <div className="flex items-center gap-3">
+          <UnitsToggle />
           <WeeklyReport token={token} />
           <span className="hidden rounded-full border border-line bg-surface-alt px-2.5 py-0.5 text-[11px] font-medium text-ink-muted sm:inline">
             {username} · {ROLE_LABEL[role] ?? role}
@@ -298,6 +316,9 @@ export default function ChatWindow({
             onSubmitEdit={submitEdit}
             onCancelEdit={cancelEdit}
             onQuickReply={(text) => submit(text)}
+            onFeedback={(queryId, rating, reason) => sendFeedback(token, queryId, rating, reason)}
+            role={role}
+            token={token}
             onClarify={answerPause}
             onConfirm={answerPause}
             onDrill={(value, dimension) => {
@@ -313,6 +334,22 @@ export default function ChatWindow({
 
       {/* Composer */}
       <footer className="border-t border-line bg-surface px-5 py-3">
+        {hints.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[12px]" aria-label="Suggestions">
+            {hints.map((h, i) => (
+              <button
+                key={h.label}
+                type="button"
+                onMouseDown={(e) => e.preventDefault() /* keep focus in the box */}
+                onClick={() => setInput(applySuggestion(input, h))}
+                className="rounded-full border border-line bg-surface-alt px-2.5 py-0.5 text-ink transition hover:border-brand hover:text-brand-dark"
+              >
+                {h.label}
+                {i === 0 && <span className="ml-1.5 text-[10px] text-ink-faint">Tab</span>}
+              </button>
+            ))}
+          </div>
+        )}
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -345,6 +382,12 @@ export default function ChatWindow({
             value={input}
             maxLength={1000}
             onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Tab" && hints.length > 0) {
+                e.preventDefault();
+                setInput(applySuggestion(input, hints[0]));
+              }
+            }}
           />
           <button
             type="submit"

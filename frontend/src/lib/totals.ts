@@ -1,3 +1,5 @@
+import { locale } from "./units";
+
 // Compute per-column totals for a result set.
 //
 // Only sums columns that are genuine additive measures. Columns whose name looks
@@ -47,9 +49,10 @@ export function columnTotals(
  * with thousands separators. Used for table cells, tooltips, and totals so no
  * raw float like 22.366906474… ever reaches the UI. */
 export function fmtNum(n: number): string {
+  // Indian grouping (45,91,910) or international (4,591,910): lib/units.ts
   return Number.isInteger(n)
-    ? n.toLocaleString()
-    : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    ? n.toLocaleString(locale())
+    : n.toLocaleString(locale(), { maximumFractionDigits: 2 });
 }
 
 /** Format a total for display (alias of fmtNum, kept for call sites). */

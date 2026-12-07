@@ -4,6 +4,8 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+
+from app import guardrails as G
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 import app.graph.builder as builder
@@ -706,6 +708,7 @@ def test_guardrail_blocks_before_any_model_call(env, msg):
     set_llm_client(llm)
     res = last(run(msg), "result")
     assert res["action"] == "out_of_scope" and res["message"]
+    assert [q["question"] for q in res["questions"]] == G.EXAMPLES  # one-click "Try asking" buttons
     assert llm.calls == [] and env.ran == []  # nothing reached the model or BigQuery
 
 
@@ -724,7 +727,7 @@ def test_off_topic_chat_gets_fixed_redirect(env):
         intent="chat", message="Here is a poem about cricket…", examples=["Who won the 2011 world cup?"])]}))
     res = last(run("write me a poem about cricket"), "result")
     assert res["action"] == "chat" and "ABDM" in res["message"] and "cricket" not in res["message"]
-    assert res["questions"] == []
+    assert [q["question"] for q in res["questions"]] == G.EXAMPLES  # our examples, not the model's
 
 
 def test_on_topic_chat_keeps_model_reply(env):
@@ -754,3 +757,10 @@ def test_on_topic_out_of_scope_keeps_model_reason(env):
         intent="out_of_scope", message="Budgets are not in this data; I can show adoption numbers.")]}))
     res = last(run("What is the PM-JAY budget for next year?"), "result")
     assert res["message"].startswith("Budgets are not in this data")
+
+
+def test_answer_carries_query_id_for_feedback(env):
+    set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]}))
+    run("Scan & Share transactions by state")
+    res = last(run(resume={"confirmed": True}), "result")
+    assert res["action"] == "answer" and res["query_id"] == "logged"

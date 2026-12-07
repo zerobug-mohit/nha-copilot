@@ -35,12 +35,22 @@ CREATE TABLE IF NOT EXISTS query_log (
     row_count          INTEGER,
     response_shown     TEXT
 );
+CREATE TABLE IF NOT EXISTS feedback (
+    feedback_id  TEXT PRIMARY KEY,
+    query_id     TEXT,
+    user_id      TEXT,
+    user_role    TEXT,
+    timestamp    TEXT,
+    rating       TEXT,      -- up | down
+    reason       TEXT,
+    UNIQUE (query_id, user_id)
+);
 """
 
 
 def init_db() -> None:
     with _lock, sqlite3.connect(DB_PATH) as conn:
-        conn.execute(_SCHEMA)
+        conn.executescript(_SCHEMA)
         conn.commit()
 
 
@@ -88,4 +98,32 @@ def fetch_logs(limit: int = 200) -> list[dict]:
         cur = conn.execute(
             "SELECT * FROM query_log ORDER BY timestamp DESC LIMIT ?", (limit,)
         )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def save_feedback(*, query_id: str, user_id: str, user_role: str, rating: str, reason: str | None) -> bool:
+    """A user's 👍/👎 on one of THEIR answers (latest vote wins). False when the
+    answer is not theirs or does not exist."""
+    with _lock, sqlite3.connect(DB_PATH) as conn:
+        owner = conn.execute("SELECT user_id FROM query_log WHERE query_id = ?", (query_id,)).fetchone()
+        if not owner or owner[0] != user_id:
+            return False
+        conn.execute(
+            "INSERT INTO feedback VALUES (?,?,?,?,?,?,?) ON CONFLICT(query_id, user_id) DO UPDATE SET "
+            "rating = excluded.rating, reason = excluded.reason, timestamp = excluded.timestamp",
+            (str(uuid.uuid4()), query_id, user_id, user_role, datetime.now(timezone.utc).isoformat(),
+             rating, reason),
+        )
+        conn.commit()
+    return True
+
+
+def fetch_feedback(limit: int = 200) -> list[dict]:
+    """Feedback joined with the question and answer it is about (admin view)."""
+    with _lock, sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.execute(
+            "SELECT f.timestamp, f.user_id, f.user_role, f.rating, f.reason, q.original_question, "
+            "q.response_shown, q.generated_sql, q.query_id FROM feedback f "
+            "LEFT JOIN query_log q ON q.query_id = f.query_id ORDER BY f.timestamp DESC LIMIT ?", (limit,))
         return [dict(r) for r in cur.fetchall()]

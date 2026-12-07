@@ -13,7 +13,7 @@
 # LAYOUT A (recommended): frontend + backend on the SAME host/domain.
 # The browser talks to one origin; nginx forwards /api paths to the backend.
 # Build the frontend with VITE_API_BASE EMPTY and VITE_BASE=/  (same-origin).
-# NOTE: the backend routes are /auth /chat /query-log /report /explorer
+# NOTE: the backend routes are /auth /chat /query-log /report /explorer /meta /feedback
 #       /health — proxy each, as shown, to the local backend on :8000.
 # -----------------------------------------------------------------------------
 server {
@@ -51,7 +51,7 @@ server {
     }
 
     # Forward API calls to the backend running on this host.
-    location ~ ^/(auth|chat|query-log|report|explorer|health) {
+    location ~ ^/(auth|chat|query-log|report|explorer|health|meta|feedback) {
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

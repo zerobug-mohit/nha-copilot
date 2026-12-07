@@ -192,6 +192,16 @@ A `: ping` comment is sent every 15 s so proxies keep the connection open.
 `GET /chat/stream/session/{id}` returns the history and any pending pause
 (for example, after a page reload).
 
+Endpoints used next to an answer (none of them change how answers are made):
+- `POST /feedback` `{query_id, rating: up|down, reason?}`: 👍/👎 on your own
+  answer. Every `result` from an interactive turn carries `query_id`.
+  `GET /feedback` is admin-only.
+- `POST /chat/compare` `{query_id}`: the previous-period figure for a
+  one-number answer, or `{available: false}` when the comparison would not be
+  like-for-like (`app/chat/compare.py`).
+- `GET /meta/places`: state and district names for suggestions (states only
+  for viewers).
+
 A new `message` sent while a turn is paused starts a fresh turn. The paused
 question is kept in history, so a typed reply such as "by active links" is
 still understood in context.

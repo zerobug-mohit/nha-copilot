@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import logging
 from dataclasses import asdict, dataclass, field
 from datetime import date
@@ -418,6 +420,10 @@ def _fmt_value(val) -> str:
     return f"{num:,.2f}" if abs(num) >= 1 else f"{num:.3g}"
 
 
+# "[SUM(t1.overall_count)]", "{total_abha}", "[value]", "<count>": a slot the model meant for the number.
+_PLACEHOLDER_RE = re.compile(r"\[[^\[\]\n]{1,80}\]|\{[^{}\n]{1,80}\}|<[a-z_][\w ]{0,40}>", re.I)
+
+
 def _format_answer(template: str, columns: list[str], rows: list[dict]) -> str:
     """Produce a concise plain-language answer.
 
@@ -439,5 +445,10 @@ def _format_answer(template: str, columns: list[str], rows: list[dict]) -> str:
         label = words[:1].upper() + words[1:]
         shown = _fmt_value(val)
         base = template or f"{label}: {shown}"
+        # The model sometimes leaves a placeholder for the number ("was [SUM(overall_count)]",
+        # "{total}"): put the actual value there (display only — the value is from the rows).
+        filled = _PLACEHOLDER_RE.sub(shown, base) if template else base
+        if filled != base:
+            return filled
         return base if (str(val) in base or shown in base) else f"{base} ({label}: {shown})"
     return template or f"{len(rows)} rows returned."
