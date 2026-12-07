@@ -10,6 +10,7 @@ interrupt(): LangGraph re-runs a paused node from its first line when resumed.
 from __future__ import annotations
 
 import datetime as _dt
+from concurrent.futures import ThreadPoolExecutor
 import decimal
 import json
 import logging
@@ -836,30 +837,44 @@ def _check_sql(state: GraphState, sql: str) -> dict:
         emit(step_id, label, "error", detail="Join would double-count rows — fixing it")
         return {"sql_error": lint, "error_kind": "repairable"}
     # Data-aware checks: can this query be right, given what is in the tables?
+    # They are independent, and several wait on BigQuery, so they all start at
+    # once (with the dry run and the join check); results are then read in the
+    # same priority order as before, so the first problem reported is unchanged.
     bq = get_bigquery_client()
     clar_text = " ".join(c.get("answer", "") for c in state.get("clarifications") or [])
-    for check, detail in (
-        (lambda: sql_verify.literal_check(sql, bq), "A filter value isn't in the data — fixing it"),
-        (lambda: sql_verify.period_check(sql, state["question"], state.get("resolved"), clar_text),
-         "The query added a date filter you didn't ask for — removing it"),
-        (lambda: sql_verify.period_match_check(sql, state["question"] + " " + clar_text, state.get("resolved")),
-         "The query didn't use the period you asked for — fixing it"),
-        (lambda: sql_verify.measure_check(sql), "The query counted rows instead of the measure — fixing it"),
-        (lambda: sql_verify.breakdown_check(sql, state["question"], clar_text),
-         "The query split the total into rows you didn't ask for — fixing it"),
-        (lambda: sql_verify.fanout_check(sql, bq), "Join would double-count rows — fixing it"),
-        (lambda: sql_verify.join_check(sql, bq)[0], "A join would silently drop most rows — fixing it"),
-        (lambda: sql_verify.unasked_check(sql, state["question"] + " " + clar_text, state.get("grounding")),
-         "The query added a filter you didn't ask for — removing it"),
-    ):
+
+    def _safe(fn, default=None):
         try:
-            problem = check()
+            return fn()
         except Exception:  # noqa: BLE001 - a verifier bug must never block an answer
             logger.warning("sql verification check failed", exc_info=True)
-            problem = None
-        if problem:
-            emit(step_id, label, "error", detail=detail)
-            return {"sql_error": problem, "error_kind": "repairable"}
+            return default
+
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="sqlcheck") as pool:
+        f_dry = pool.submit(bq.dry_run, sql)
+        f_join = pool.submit(_safe, lambda: sql_verify.join_check(sql, bq), (None, []))
+        checks = (
+            (lambda: sql_verify.literal_check(sql, bq), "A filter value isn't in the data — fixing it"),
+            (lambda: sql_verify.period_check(sql, state["question"], state.get("resolved"), clar_text),
+             "The query added a date filter you didn't ask for — removing it"),
+            (lambda: sql_verify.period_match_check(sql, state["question"] + " " + clar_text, state.get("resolved")),
+             "The query didn't use the period you asked for — fixing it"),
+            (lambda: sql_verify.measure_check(sql), "The query counted rows instead of the measure — fixing it"),
+            (lambda: sql_verify.breakdown_check(sql, state["question"], clar_text),
+             "The query split the total into rows you didn't ask for — fixing it"),
+            (lambda: sql_verify.fanout_check(sql, bq), "Join would double-count rows — fixing it"),
+            (lambda: (f_join.result() or (None, []))[0], "A join would silently drop most rows — fixing it"),
+            (lambda: sql_verify.unasked_check(sql, state["question"] + " " + clar_text, state.get("grounding")),
+             "The query added a filter you didn't ask for — removing it"),
+        )
+        futures = [pool.submit(_safe, fn) for fn, _ in checks]
+        for f, (_, detail) in zip(futures, checks):
+            problem = f.result()
+            if problem:
+                emit(step_id, label, "error", detail=detail)
+                return {"sql_error": problem, "error_kind": "repairable"}
+        dry = f_dry.result()
+        join = f_join.result() or (None, [])
     try:
         missing, add_tables = sql_verify.coverage_check(sql, state.get("grounding"))
     except Exception:  # noqa: BLE001
@@ -877,7 +892,6 @@ def _check_sql(state: GraphState, sql: str) -> dict:
     if not rb.allowed:
         emit(step_id, label, "error", detail="Outside your access level")
         return {"sql_error": rb.reason, "error_kind": "rbac"}
-    dry = bq.dry_run(sql)
     if not dry.ok:
         # Some database errors have a mechanical, provably safe fix: apply it and re-check.
         fixed, notes = sql_fix.fix_from_error(sql, dry.error, bq)
@@ -886,10 +900,7 @@ def _check_sql(state: GraphState, sql: str) -> dict:
             return {"sql": fixed, **_check_sql({**state, "_error_fixed": True}, fixed)}
         emit(step_id, label, "error", detail="BigQuery rejected the query — fixing it")
         return {"sql_error": dry.error, "error_kind": "repairable"}
-    try:
-        caveats = sql_verify.join_check(sql, bq)[1]
-    except Exception:  # noqa: BLE001
-        caveats = []
+    caveats = join[1] or []
     scanned = dry.bytes_processed
     detail = "Safe and valid" + (f" · ~{scanned / 1e6:.1f} MB to scan" if scanned else "")
     emit(step_id, "Query checked", "done", detail=detail, items=caveats or None)

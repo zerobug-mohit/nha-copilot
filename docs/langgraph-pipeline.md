@@ -283,7 +283,7 @@ The pipeline was built and evaluated on Gemma 4 E4B, the smallest of the family
 ```bash
 # 1. Model server: LM Studio on port 1235 with Gemma 4 E4B, 16k context
 ~/.lmstudio/bin/lms server start --port 1235
-~/.lmstudio/bin/lms load google/gemma-4-e4b --context-length 16384 -y
+~/.lmstudio/bin/lms load google/gemma-4-e4b --context-length 16384 --parallel 1 -y
 curl -s http://localhost:1235/v1/models          # must list google/gemma-4-e4b
 # backend/.env: OPENAI_BASE_URL=http://localhost:1235/v1, OPENAI_MODEL=google/gemma-4-e4b,
 #               OPENAI_API_KEY=any-non-empty-string, LLM_REASONING_EFFORT=none
@@ -293,10 +293,63 @@ cd backend && .venv/bin/uvicorn app.main:app --port 8000
 cd frontend && npm run dev                        # http://localhost:5173 (proxies SSE)
 ```
 
+Always load with `--parallel 1`: LM Studio's default of 4 parallel slots
+splits the context between them (16k → ~4k each), and the SQL step's prompt
+then fails with "Context size has been exceeded" while the earlier, smaller
+steps still work. `lms ps` must show CONTEXT 16384 and PARALLEL 1.
+
 If every answer suddenly fails in 0–3 seconds with "Connection error", the
 model server has stopped (it happened once mid-eval): restart it and reload the
 model with the two `lms` commands above. Eval results from such a run are not
 real scores.
+
+## Speed: where the time goes
+
+Measured on a MacBook with Gemma 4 E4B in LM Studio, for "Bihar mein kitne ABHA
+banaye gaye?" (machine time only; the confirm card adds the user's own time):
+
+| Step | Time | Prompt |
+|---|---|---|
+| ground (model) | ~2 s | ~2.4k tokens |
+| understand (model) | ~4 s | ~2.9k |
+| reason (model) | ~7–8 s | ~3.1k |
+| plan (model) | ~5 s | ~3.0k |
+| write_sql (model) | ~7 s | ~4.4k |
+| check + run (BigQuery) | ~1 s (was ~4.7 s) | — |
+| **total** | **~25 s** (was ~31 s) | |
+
+Model output is short (80–200 tokens); most model time is reading the prompt,
+five times in a row. Multi-row answers add one `analyze` call; each retry adds a
+`write_sql` call.
+
+Done so far:
+- **BigQuery warm-up at startup** (`main.py`): a fresh process's first query took
+  ~12 s; it now happens before the first user question.
+- **Checks in parallel** (`nodes._check_sql`): the data checks, the dry run and
+  the join check start at once; results are read in the old priority order, so
+  the problem reported first is unchanged.
+- **Persistent probe cache** (`semantic/probe_cache.py`,
+  `data_profile.probes.json`): answers to "is this table unique on these
+  columns?" / "does this code determine that name?" (~0.6 s each) survive
+  restarts and are dropped when the data profile is rebuilt.
+
+Tried and dropped: **reordering prompts so steps share an identical opening**
+(data/rules block first, step instructions after) for the server's prompt
+cache. No gain on LM Studio: Gemma uses sliding-window attention, and llama.cpp
+then reuses a cached prompt only when the new one matches until close to its
+end, while our steps differ in their last 600–1,000 tokens (measured: 29.7 s
+vs 30.0 s). It might help on vLLM, but it was not kept as a production-only
+option. Two prompts that differ only near the end (a retry of the same step)
+are reused locally: ~0.2 s instead of ~2 s.
+
+Further levers, not done: show the result table before the written insights;
+merge steps (understand + reason, plan + write_sql) only if both evals hold;
+cache answers to repeated questions until the next data refresh. Skipping the
+confirm card for clear questions (`CLARIFY_CONFIRM=when_clarified`) is
+available but was declined: the product keeps the confirmation.
+
+Production on a GPU with vLLM reads prompts far faster than a laptop; time it
+there with the same per-step breakdown before judging speed.
 
 ## Testing
 

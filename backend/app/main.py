@@ -80,6 +80,19 @@ def _startup() -> None:
             logger.warning("Data profile preload skipped: %s", exc)
 
     threading.Thread(target=_warm_profile, name="profile-warmup", daemon=True).start()
+
+    # Open the BigQuery connection now (credentials, auth token, first job):
+    # cold, the first query of a fresh process took ~12 s; warm, ~0.6 s.
+    def _warm_bigquery() -> None:
+        try:
+            from app.db.bigquery_client import get_bigquery_client
+
+            res = get_bigquery_client().run_select("SELECT 1 AS ok")
+            logger.info("BigQuery connection warm%s.", "" if res.ok else f" (failed: {res.error})")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("BigQuery warm-up skipped: %s", exc)
+
+    threading.Thread(target=_warm_bigquery, name="bigquery-warmup", daemon=True).start()
     logger.info("NHA Co-pilot backend ready.")
 
 

@@ -350,11 +350,16 @@ live schema, so new tables and columns are covered automatically:
 shown as words ("Bihar ABHA count") and single numbers are rounded (2.88, not
 2.8810077932815625). The SQL stays available, collapsed, under "View query".
 
-### Show progress as a pipeline
+### Show progress quietly: the current step, not the road ahead
 
-While a turn runs, the progress panel shows the whole pipeline: done steps
-ticked, the current step spinning, upcoming steps greyed out. A wait feels
-shorter when the user can see where it is and what is left.
+The progress panel is collapsed by default, also while a turn runs: one line
+shows the step running now (spinner, label, short detail) or "Waiting for your
+input". Expanding it lists the steps so far, done ones ticked and the current
+one spinning. It never lists the steps still ahead: an earlier version showed
+the whole pipeline greyed out, and users found the long list of what was left
+stressful rather than reassuring. While only the first step exists there is
+nothing to expand (the list would repeat the header), so the arrow appears
+once a second step starts. The panel never opens or closes on its own.
 
 ## Principle 7 — Measure both directions, repeatedly
 
@@ -476,7 +481,7 @@ dataset needs its **knowledge** replaced, not its logic rewritten.
 checks (`sql_verify.py`), SQL fixers (`sql_fix.py`), period resolution
 (`time_resolver.py`), the plain-language filter mechanism (`plain.py`),
 per-step thinking and model-server adaptation (`client.py`), the progress view
-(`progress.ts`, `ProgressPanel.tsx`), and the eval harnesses.
+(`ProgressPanel.tsx`), and the eval harnesses.
 
 **Order of work for a new build:**
 
@@ -509,6 +514,7 @@ per-step thinking and model-server adaptation (`client.py`), the progress view
 | Concern | Code |
 |---|---|
 | Data profile | `backend/app/semantic/profile.py` |
+| Disk cache of structural data probes (uniqueness, code → name) | `backend/app/semantic/probe_cache.py` |
 | Grounding, evidence rules, grain question, settled-question check | `backend/app/graph/grounding.py` |
 | Model-server adaptation, JSON extraction | `backend/app/nl_to_sql/client.py` |
 | SQL data checks (literals, fan-out, coverage, invented breakdown, period match), result sanity, empty-result diagnosis (incl. threshold ranges) | `backend/app/graph/sql_verify.py` |
@@ -519,7 +525,7 @@ per-step thinking and model-server adaptation (`client.py`), the progress view
 | Reasoning and rescue prompts | `backend/app/graph/prompts.py` (`reason_system`, `rescue_system`) |
 | Per-step thinking mode | `backend/app/nl_to_sql/client.py` (`llm_step`, `LLM_THINKING_*`) |
 | Plain language for users (no table/column names) | `backend/app/graph/plain.py`, `frontend/src/lib/chartEngine.ts` (`pretty`) |
-| Pipeline progress view | `frontend/src/lib/progress.ts`, `frontend/src/components/ProgressPanel.tsx` |
+| Progress view (collapsed, current step only) | `frontend/src/components/ProgressPanel.tsx` |
 | Place resolution (longest match, uncertain compass districts) | `backend/app/semantic/geography.py`, `backend/app/nl_to_sql/pipeline.py` |
 | Code glossary, standard regions and domain rules | `backend/GOVERNANCE.md` (§11) |
 | Evals | `backend/scripts/hard_eval.py`, `backend/scripts/ambiguity_eval.py` |

@@ -9,6 +9,7 @@ fail, the database itself rejects any write.
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -38,8 +39,15 @@ class BigQueryClient:
     def __init__(self) -> None:
         self._client = None  # created on first use
         self._settings = get_settings()
+        self._lock = threading.Lock()  # checks run in parallel threads
 
     def _get_client(self):
+        if self._client is not None:
+            return self._client
+        with self._lock:
+            return self._create_client()
+
+    def _create_client(self):
         if self._client is None:
             # Imported lazily so the module imports even without credentials
             # configured (e.g. during unit tests of other layers).

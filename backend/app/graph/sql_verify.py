@@ -29,6 +29,7 @@ import sqlglot
 from sqlglot import exp
 
 from app.config import get_settings
+from app.semantic import probe_cache
 from app.semantic import profile as P
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,8 @@ def _inflatable_aggs(stmt) -> list:
 
 def _is_unique(bq, key: str, cols: tuple[str, ...]) -> tuple[int, int] | None:
     ck = (key, cols)
+    if ck not in _unique_cache and (hit := probe_cache.get("unique", ck)):
+        _unique_cache[ck] = tuple(hit)
     if ck not in _unique_cache:
         ref = get_settings().table_ref(key)
         cols_sql = ', "|", '.join(f"IFNULL(CAST(`{c}` AS STRING), '~')" for c in cols)
@@ -271,6 +274,7 @@ def _is_unique(bq, key: str, cols: tuple[str, ...]) -> tuple[int, int] | None:
         if not res.ok or not res.rows:
             return None
         _unique_cache[ck] = (int(res.rows[0].get("n") or 0), int(res.rows[0].get("d") or 0))
+        probe_cache.put("unique", ck, list(_unique_cache[ck]))
     return _unique_cache[ck]
 
 
