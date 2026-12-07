@@ -864,9 +864,7 @@ def check_sql(state: GraphState) -> dict:
     if cap:
         logger.info("guardrails: raw-row list capped at %d rows", cap)
     out = _check_sql(state, capped)
-    if cap and out.get("error_kind") is None:
-        out["caveats"] = list(out.get("caveats") or []) + [
-            f"Lists of individual entries are limited to {cap} rows, so only the first {cap} are shown."]
+    out["list_cap"] = cap  # run_query tells the user only when the cap actually cut the list
     return {"sql": capped, **out} if (notes or cap) else out
 
 
@@ -1002,10 +1000,18 @@ def run_query(state: GraphState) -> dict:
         return {"sql_error": implausible, "error_kind": "repairable"}
     emit(step_id, "Ran the query", "done", detail=f"{len(rows)} row{'s' if len(rows) != 1 else ''}")
     out = {"columns": res.columns, "rows": rows, "sql_error": None, "error_kind": None, "empty_doubt": False}
-    if res.truncated:  # guardrail G3: no answer carries more than bq_max_result_rows rows
+    cap = state.get("list_cap")
+    max_paged = get_settings().guard_max_paged_rows
+    if cap and len(rows) >= cap:  # guardrail G3: a list cut at the cap; more come a page at a time
+        out["caveats"] = list(state.get("caveats") or []) + [
+            f"This list stops at {cap} rows (lists are shown {cap} at a time). Use \"Next {cap} rows\" for more, "
+            f"up to {max_paged:,}, or narrow the question."]
+        out["page"] = {"size": cap, "offset": 0, "has_more": True, "max_rows": max_paged}
+    elif res.truncated:  # guardrail G3: no answer carries more than bq_max_result_rows rows
         logger.info("guardrails: result cut to %d rows", len(rows))
         out["caveats"] = list(state.get("caveats") or []) + [
-            f"The result had more rows than can be shown; only the first {len(rows)} are included."]
+            f"The result had more rows than can be shown; only the first {len(rows):,} are included. "
+            f"Narrow the question (for example to one state) to see the rest."]
     return out
 
 
@@ -1036,6 +1042,7 @@ def analyze(state: GraphState) -> dict:
         "chart": chart,
         "analysis": analysis,
         "execution_status": "success",
+        **({"page": state["page"]} if state.get("page") else {}),
     }}
 
 

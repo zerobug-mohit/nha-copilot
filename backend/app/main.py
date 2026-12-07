@@ -18,6 +18,7 @@ from app.chat.stream_router import router as chat_stream_router
 from app.config import get_settings
 from app.query_log.logger import init_db
 from app.chat.compare import router as compare_router
+from app.chat.paging import router as paging_router
 from app.meta.router import router as meta_router
 from app.query_log.router import router as query_log_router
 from app.rate_limit import limiter
@@ -50,6 +51,7 @@ app.include_router(report_router)
 app.include_router(explorer_router)
 app.include_router(meta_router)
 app.include_router(compare_router)
+app.include_router(paging_router)
 
 
 _DEFAULT_JWT_SECRET = "change-me-to-a-long-random-string"

@@ -36,8 +36,9 @@ RULES: list[dict[str, str]] = [
     {"id": "G2", "rule": "Read-only: the tool never adds, edits or deletes data, and refuses requests to.",
      "where": "check_input + validator (single read-only SELECT) + run_select re-checks every query"},
     {"id": "G3", "rule": "No bulk data: never the whole dataset, a whole table or raw rows; results are "
-     "aggregates or short lists, capped in rows.",
-     "where": "check_input + validator (no SELECT * on a table) + cap_rows + BigQuery row cap"},
+     "aggregates or short lists, capped in rows. Lists page 100 rows at a time up to a ceiling, and the "
+     "answer says when a limit was reached.",
+     "where": "check_input + validator (no SELECT * on a table) + cap_rows + page_sql + BigQuery row cap"},
     {"id": "G4", "rule": "Only the ABDM adoption tables configured for this tool; no other datasets, "
      "system tables or metadata.", "where": "validator (table allowlist)"},
     {"id": "G5", "rule": "No personal data: no patient or person-level details, contact numbers, e-mails, "
@@ -224,14 +225,30 @@ def on_topic_chat(question: str) -> bool:
 # G3 on the SQL: lists of raw rows are short
 # --------------------------------------------------------------------------- #
 def _aggregated(select: exp.Select) -> bool:
-    if select.args.get("group") or select.args.get("distinct"):
-        return True
+    """A summary computes something (COUNT, SUM, AVG …). DISTINCT or GROUP BY on
+    their own only de-duplicate: the result is still a list of entries."""
     return any(e.find(exp.AggFunc) is not None for e in select.expressions)
 
 
+def _stable_order(outer: exp.Select) -> None:
+    """Make the row order deterministic (needed for consistent pages): add every
+    output column, by position, after any ORDER BY the query already has."""
+    if any(isinstance(e, exp.Star) or (isinstance(e, exp.Column) and isinstance(e.this, exp.Star))
+           for e in outer.expressions):
+        return  # positions are unknown under SELECT *; keep the query's own order
+    order = outer.args.get("order")
+    keys = list(order.expressions) if order is not None else []
+    have = {k.this.sql() for k in keys if isinstance(k, exp.Ordered)}
+    for i in range(1, len(outer.expressions) + 1):
+        if str(i) not in have:
+            keys.append(exp.Ordered(this=exp.Literal.number(i)))
+    outer.set("order", exp.Order(expressions=keys))
+
+
 def cap_rows(sql: str) -> tuple[str, int | None]:
-    """A query that returns raw rows (no aggregation in its outer SELECT) gets
-    LIMIT <= GUARD_MAX_LIST_ROWS; returns (sql, cap applied or None)."""
+    """A query that returns a list of entries (no aggregation in its outer SELECT)
+    gets LIMIT <= GUARD_MAX_LIST_ROWS and a stable order; returns (sql, cap applied
+    or None). Further pages come from page_sql, never more than the cap at a time."""
     cap = get_settings().guard_max_list_rows
     try:
         tree = sqlglot.parse_one(sql, read="bigquery")
@@ -248,4 +265,21 @@ def cap_rows(sql: str) -> tuple[str, int | None]:
     if n is not None and n <= cap:
         return sql, None
     outer.set("limit", exp.Limit(expression=exp.Literal.number(cap)))
+    _stable_order(outer)
     return tree.sql(dialect="bigquery"), cap
+
+
+def page_sql(sql: str, offset: int, size: int) -> str | None:
+    """The same query, one page further: LIMIT size+1 (to tell whether more
+    exist) OFFSET offset. None when the SQL cannot be paged safely."""
+    try:
+        tree = sqlglot.parse_one(sql, read="bigquery")
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(tree, exp.Select):
+        return None
+    if tree.args.get("order") is None:
+        _stable_order(tree)
+    tree.set("limit", exp.Limit(expression=exp.Literal.number(size + 1)))
+    tree.set("offset", exp.Offset(expression=exp.Literal.number(offset)))
+    return tree.sql(dialect="bigquery")

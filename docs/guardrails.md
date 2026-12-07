@@ -52,7 +52,17 @@ should not, the SQL checks stop it, whatever the question looked like:
 probes, the Explorer and the weekly report, so nothing can write even by
 mistake.
 
-**Short lists, capped results.** A query whose outer SELECT returns raw rows
+**Short lists, a page at a time.** A list (no count, sum or average in the
+outer query; DISTINCT or GROUP BY alone still makes a list) gets `LIMIT 100`
+and a stable order. When the cap cuts it, the answer says so and offers a
+**"Next 100 rows"** pill: the server re-runs the user's own logged query one
+page on (`POST /chat/page`), with the validator, guardrails and role check on
+every page, never more than 100 rows at a time, and stops at
+`GUARD_MAX_PAGED_ROWS` (1,000) with a plain note to narrow the question. Rows
+already in the browser (for example a 780-district breakdown) are revealed 100
+at a time by the same pill; totals are hidden until a list is complete.
+
+**Capped results.** A query whose outer SELECT returns raw rows
 (no aggregation, no GROUP BY or DISTINCT) gets `LIMIT 100`, and the answer
 says only the first 100 are shown. Aggregated results (for example all ~780
 districts) are not cut, but no answer carries more than 2,000 rows
@@ -93,7 +103,8 @@ When adding a pattern, add both a refused and an allowed example to
 | Setting | Default | Meaning |
 |---|---|---|
 | `BQ_MAX_RESULT_ROWS` | `2000` | Most rows any answer query returns |
-| `GUARD_MAX_LIST_ROWS` | `100` | Lists of raw rows are cut to this |
+| `GUARD_MAX_LIST_ROWS` | `100` | Lists of raw rows are cut to this (and paged this many at a time) |
+| `GUARD_MAX_PAGED_ROWS` | `1000` | Most rows reachable by paging one answer |
 | `GUARD_MAX_MESSAGE_CHARS` | `1000` | Longest message or reply accepted (the input box matches) |
 | `BQ_MAX_BYTES_BILLED` | 2 GB | Most data one query may scan |
 | `JWT_SECRET` | dev default | Must be a random 32+ character string when `APP_USERS` is set |

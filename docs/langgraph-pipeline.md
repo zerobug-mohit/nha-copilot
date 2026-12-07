@@ -199,6 +199,12 @@ Endpoints used next to an answer (none of them change how answers are made):
 - `POST /chat/compare` `{query_id}`: the previous-period figure for a
   one-number answer, or `{available: false}` when the comparison would not be
   like-for-like (`app/chat/compare.py`).
+- `POST /chat/page` `{query_id, offset}`: the next page (100 rows) of your own
+  list answer cut at the guardrail cap; refuses non-list answers and stops at
+  `GUARD_MAX_PAGED_ROWS` (`app/chat/paging.py`).
+- `POST /chat/page` `{query_id, offset}`: the next page ("Next 100 rows") of
+  your own list answer cut at the guardrail cap; refuses non-list answers and
+  stops at `GUARD_MAX_PAGED_ROWS` (`app/chat/paging.py`).
 - `GET /meta/places`: state and district names for suggestions (states only
   for viewers).
 

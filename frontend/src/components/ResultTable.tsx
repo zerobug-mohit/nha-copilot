@@ -6,14 +6,22 @@ export default function ResultTable({
   columns,
   rows,
   query,
+  shown = 100,
+  moreOnServer = false,
 }: {
   columns: string[];
   rows: Record<string, unknown>[];
   query?: string;
+  /** How many rows to show (the "Next 100 rows" pill raises it). */
+  shown?: number;
+  /** More rows exist beyond those loaded (a list cut at the guardrail cap). */
+  moreOnServer?: boolean;
 }) {
   if (!rows || rows.length === 0) return null;
   const totals = columnTotals(columns, rows);
-  const showTotals = rows.length > 1 && Object.values(totals).some((v) => v !== null);
+  // A total over a partly loaded list would mislead: show it only for the complete list.
+  const showTotals = !moreOnServer && rows.length > 1 && Object.values(totals).some((v) => v !== null);
+  const visible = Math.min(shown, rows.length);
   return (
     <div className="mt-3">
       <div className="mb-1.5 flex justify-end">
@@ -43,7 +51,7 @@ export default function ResultTable({
           </tr>
         </thead>
         <tbody>
-          {rows.slice(0, 100).map((row, i) => (
+          {rows.slice(0, visible).map((row, i) => (
             <tr key={i} className="border-b border-line/60 last:border-0 hover:bg-brand-light/40">
               {columns.map((c) => (
                 <td key={c} className="whitespace-nowrap px-3 py-1.5 tabular-nums text-ink">
@@ -65,9 +73,11 @@ export default function ResultTable({
           </tfoot>
         )}
       </table>
-        {rows.length > 100 && (
-          <div className="bg-surface-alt px-3 py-1 text-[11px] text-ink-faint">
-            Showing first 100 of {rows.length} rows. (Total covers all {rows.length}.)
+        {(rows.length > visible || moreOnServer) && (
+          <div className="bg-surface-alt px-3 py-1.5 text-[12px] text-ink-muted">
+            Showing 1–{visible.toLocaleString("en-IN")} of {rows.length.toLocaleString("en-IN")}
+            {moreOnServer ? "+" : ""} rows
+            {showTotals && rows.length > visible ? ` (the total covers all ${rows.length.toLocaleString("en-IN")})` : ""}.
           </div>
         )}
       </div>

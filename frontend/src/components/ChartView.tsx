@@ -224,7 +224,7 @@ function MiniTable({ columns, rows, fmt }: { columns: string[]; rows: Record<str
           <tr>{columns.map((c) => <th key={c} className="border-b border-line px-3 py-1.5 text-left font-semibold text-ink-muted">{pretty(c)}</th>)}</tr>
         </thead>
         <tbody>
-          {rows.slice(0, 200).map((r, i) => (
+          {rows.map((r, i) => ( /* scrolling box; the server caps results (guardrail G3) */
             <tr key={i} className="border-b border-line/60 last:border-0">
               {columns.map((c) => <td key={c} className="px-3 py-1 tabular-nums text-ink">{fmt(c, r[c])}</td>)}
             </tr>

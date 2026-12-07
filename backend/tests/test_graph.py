@@ -735,15 +735,26 @@ def test_on_topic_chat_keeps_model_reply(env):
     assert last(run("hi"), "result")["message"] == "Hello! Ask me about ABHA."
 
 
-def test_raw_row_list_capped_with_note(env):
+def test_raw_row_list_capped_with_note(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "guard_max_list_rows", 2)  # the fake returns 2 rows: the cap bites
     listing = {"sql": "SELECT facility_name FROM `p.d.scan_and_share` WHERE state_code = 10",
                "answer_template": "Facilities."}
     set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [listing]}))
     run("Facilities with Scan & Share in Bihar", role="senior_analyst")
     res = last(run(resume={"confirmed": True}, role="senior_analyst"), "result")
     assert res["action"] == "answer"
-    assert env.ran[-1].rstrip().endswith("LIMIT 100")
-    assert "limited to 100 rows" in res["answer"]
+    assert env.ran[-1].rstrip().endswith("LIMIT 2") and "ORDER BY 1" in env.ran[-1]
+    assert "Next 2 rows" in res["answer"]
+    assert res["page"] == {"size": 2, "offset": 0, "has_more": True, "max_rows": 1000}
+
+
+def test_short_list_under_the_cap_has_no_note(env):
+    listing = {"sql": "SELECT facility_name FROM `p.d.scan_and_share` WHERE state_code = 10",
+               "answer_template": "Facilities."}
+    set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [listing]}))
+    run("Facilities with Scan & Share in Bihar", role="senior_analyst")
+    res = last(run(resume={"confirmed": True}, role="senior_analyst"), "result")
+    assert res["action"] == "answer" and "page" not in res and "rows" not in res["answer"].lower()
 
 
 def test_off_topic_out_of_scope_gets_fixed_redirect(env):
