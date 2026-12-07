@@ -43,7 +43,6 @@ export default function MessageBubble({
   msg,
   index,
   query,
-  onDrill,
   onQuickReply,
   onClarify,
   onConfirm,
@@ -60,7 +59,6 @@ export default function MessageBubble({
   msg: ChatMessage;
   index: number;
   query?: string;
-  onDrill?: (value: string, dimension: string) => void;
   onQuickReply?: (text: string) => void;
   onClarify?: (index: number, answer: ClarifyAnswer, summary: string) => void;
   onConfirm?: (index: number, answer: ConfirmAnswer, summary: string) => void;
@@ -241,7 +239,7 @@ export default function MessageBubble({
         {action === "answer" && headline ? (
           <HeadlineTile label={headline.label} value={headline.value} queryId={data?.query_id} token={token} />
         ) : data?.chart && data.rows && data.rows.length > 1 ? (
-          <ChartView spec={data.chart} rows={data.rows} columns={data.columns} query={query} onDrill={onDrill} />
+          <ChartView spec={data.chart} rows={data.rows} columns={data.columns} query={query} />
         ) : (
           data?.columns && data.rows && data.rows.length > 0 && (
             <ResultTable columns={data.columns} rows={data.rows} query={query} />

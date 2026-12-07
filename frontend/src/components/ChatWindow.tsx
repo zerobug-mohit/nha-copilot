@@ -349,12 +349,6 @@ export default function ChatWindow({
             token={token}
             onClarify={answerPause}
             onConfirm={answerPause}
-            onDrill={(value, dimension) => {
-              // Compose a self-contained drill query using the question that
-              // produced this chart (the preceding user message).
-              const origin = messages[i - 1]?.text ?? "";
-              submit(`${origin} — specifically for ${value}, broken down by ${dimension}`.trim());
-            }}
           />
         ))}
         <div ref={endRef} />
