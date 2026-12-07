@@ -172,8 +172,9 @@ The response is `text/event-stream`. Events arrive in this order:
 
 - `session`: `{session_id}`, always first.
 - `step`: `{id, label, status: running|done|error, detail?, items?}`. The same
-  `id` updates in place. Ids are `<stage>` or `<stage>-<attempt>` (`sql-2`);
-  the UI uses the stage to show the steps still to come. Labels, details and
+  `id` updates in place. Ids are `<stage>` or `<stage>-<attempt>` (`sql-2`),
+  with `-r<n>` after a late question; the UI lists only the steps so far,
+  never those still to come. Labels, details and
   items are already in plain language (`plain.py`).
 - Then exactly one of:
   - `clarify` (`{message, questions[], interpretation}`) or `confirm`
@@ -398,6 +399,9 @@ cd backend && .venv/bin/python scripts/eval_model.py --pipeline graph   # graph 
 cd backend && .venv/bin/python scripts/hard_eval.py            # or: hard_eval.py region
 # …with the confirm card read for 15 s (reports time from "yes" to the answer):
 cd backend && HARD_EVAL_READ_SECONDS=15 .venv/bin/python scripts/hard_eval.py
+# …a quick check on 13 questions, one or two of every type (~10 min instead of ~20):
+cd backend && HARD_EVAL_READ_SECONDS=15 .venv/bin/python scripts/hard_eval.py \
+  "region-northeast-hinglish,misspelling-odisha,hindi-bihar,coded-government,case-successful-amount,date-datetime-may,fanout-abha-by-state,top-bridge-links,clarify-top-facilities,scope-budget,complex-share-threshold,complex-growth-months,complex-districts-share"
 # …with reply reuse on (run twice: the second run should be identical and fast):
 cd backend && HARD_EVAL_LLM_CACHE=1 LLM_CACHE_PATH=/tmp/evalcache.sqlite .venv/bin/python scripts/hard_eval.py
 # Asks when it should, stays quiet when it should (each question 3 runs):

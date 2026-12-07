@@ -136,7 +136,7 @@ export default function MessageBubble({
   if (turn && !data) {
     return (
       <div className="flex justify-start gap-2 animate-in">
-        <Avatar live={turn.status === "running"} />
+        <Avatar live={turn.status === "running" || turn.status === "paused"} />
         <div className="w-full max-w-[85%] rounded-lg rounded-tl-sm border border-line bg-surface px-4 py-3 shadow-soft">
           <ProgressPanel steps={turn.steps} active={turn.status === "running" || turn.status === "paused"}
             paused={turn.status === "paused"} />

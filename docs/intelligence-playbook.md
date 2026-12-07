@@ -363,13 +363,36 @@ shown as words ("Bihar ABHA count") and single numbers are rounded (2.88, not
 ### Show progress quietly: the current step, not the road ahead
 
 The progress panel is collapsed by default, also while a turn runs: one line
-shows the step running now (spinner, label, short detail) or "Waiting for your
-input". Expanding it lists the steps so far, done ones ticked and the current
-one spinning. It never lists the steps still ahead: an earlier version showed
-the whole pipeline greyed out, and users found the long list of what was left
-stressful rather than reassuring. While only the first step exists there is
-nothing to expand (the list would repeat the header), so the arrow appears
-once a second step starts. The panel never opens or closes on its own.
+shows the step running now (shimmering label, short detail) or "Waiting for
+your input" (gold dot). Expanding it lists the steps so far, done ones ticked
+and the current one spinning. It never lists the steps still ahead: an earlier
+version showed the whole pipeline greyed out, and users found the long list of
+what was left stressful rather than reassuring. While only the first step
+exists there is nothing to expand (the list would repeat the header), so the
+arrow appears once a second step starts. The panel never opens or closes on
+its own.
+
+### One calm "thinking" signal: the orb in the avatar slot
+
+While a turn is live (running, or paused on a question / the confirm card) the
+co-pilot's avatar is a thinking orb (`thinking-orbs` package, MIT, no
+dependencies, installed with `--ignore-scripts`): the `composing` variant, drawn
+at the detailed 64 px preset and scaled to the 32 px avatar slot
+(`[&_canvas]:!size-8`), tinted brand teal, `theme="light"`. When the answer is
+posted the solid teal sparkle badge returns. What we learned getting there:
+
+- **One animation, in one place.** An orb in the progress line *and* the avatar
+  was two things moving side by side; the progress line now carries text only.
+- **One variant, not one per step.** Switching animation with each step
+  (searching, solving, shaping…) was tried; users preferred the single
+  `composing` orb — steady, and the step text already says what is happening.
+- **Never show a frozen orb.** A paused orb on finished answers reads as
+  scattered dots; finished messages show the solid badge instead.
+- **Use the 64 px preset scaled down**, not the 32 px one: the 32 preset is
+  interpolated and looks sparse; the 64 preset scaled to 32 px matches the
+  package's own "Thinking…" demo.
+- Orb and badge use the same 32 px slot, so the bubble does not shift when the
+  answer arrives.
 
 ## Principle 7 — Measure both directions, repeatedly
 
@@ -467,6 +490,16 @@ twice by macOS under memory pressure (16 GB) mid-eval. Every later question then
 should-stay-quiet eval scores as a pass. Scan eval logs for connection errors
 before trusting any number, and close other apps.
 
+**Other eval habits that paid off.**
+- Run evals and the app one at a time on a 16 GB laptop; the model server has
+  one slot (`--parallel 1`), so a live chat during an eval slows both.
+- Restart the backend after backend changes: the running app keeps the old code
+  (the evals import the new code directly, so they can pass while the app is stale).
+- For a quick check use the 13-question subset (one or two of every question
+  type, comma list of ids to `hard_eval.py`); run the full 27 before a merge.
+- The ambiguity eval prints the exact question asked on every over-ask; read
+  it — "what does 'most' mean?" is a different problem from a real doubt.
+
 Rejected because they change what the model sees: skipping the confirm card,
 merging steps, trimming prompts. Tried and rejected because it gave nothing on
 the local server: reordering prompts for prefix caching (Gemma's sliding-window
@@ -534,7 +567,8 @@ dataset needs its **knowledge** replaced, not its logic rewritten.
 checks (`sql_verify.py`), SQL fixers (`sql_fix.py`), period resolution
 (`time_resolver.py`), the plain-language filter mechanism (`plain.py`),
 per-step thinking and model-server adaptation (`client.py`), the progress view
-(`ProgressPanel.tsx`), and the eval harnesses.
+(`ProgressPanel.tsx`) and thinking-orb avatar (`Avatar.tsx`), and the eval
+harnesses.
 
 **Order of work for a new build:**
 
@@ -581,6 +615,7 @@ per-step thinking and model-server adaptation (`client.py`), the progress view
 | Per-step thinking mode | `backend/app/nl_to_sql/client.py` (`llm_step`, `LLM_THINKING_*`) |
 | Plain language for users (no table/column names) | `backend/app/graph/plain.py`, `frontend/src/lib/chartEngine.ts` (`pretty`) |
 | Progress view (collapsed, current step only) | `frontend/src/components/ProgressPanel.tsx` |
+| Thinking orb while a turn is live, badge after | `frontend/src/components/Avatar.tsx` |
 | Place resolution (longest match, uncertain compass districts) | `backend/app/semantic/geography.py`, `backend/app/nl_to_sql/pipeline.py` |
 | Code glossary, standard regions and domain rules | `backend/GOVERNANCE.md` (§11) |
 | Evals | `backend/scripts/hard_eval.py`, `backend/scripts/ambiguity_eval.py` |
