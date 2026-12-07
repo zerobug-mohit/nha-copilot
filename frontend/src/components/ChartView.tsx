@@ -9,7 +9,7 @@ import { exportChartToPptx } from "../lib/exportPptx";
 import { columnTotals, formatTotal, fmtNum } from "../lib/totals";
 import {
   analyze, buildChartData, allowedTypes, defaultType, layout,
-  compact, pretty, toNum, MAX_CATS_BAR, OTHER, type ChartType,
+  compact, pretty, toNum, MAX_CATS_BAR, type ChartType,
 } from "../lib/chartEngine";
 
 const BRAND = "#264488"; // ABDM navy
@@ -38,13 +38,12 @@ function CustomTooltip({ active, payload, label, fmt }: any) {
 }
 
 export default function ChartView({
-  spec, rows, columns, query, onDrill,
+  spec, rows, columns, query,
 }: {
   spec: ChartSpec;
   rows: Record<string, unknown>[];
   columns?: string[];
   query?: string;
-  onDrill?: (value: string, dimension: string) => void;
 }) {
   const analysis = useMemo(() => analyze(spec, rows, columns), [spec, rows, columns]);
   const { numericCols, groupKey, valueKey, groupDistinct, isPivot, tooManyGroups, xIsTime, scalesComparable, labelFor, fl } = analysis;
@@ -68,12 +67,6 @@ export default function ChartView({
   const [exportOpen, setExportOpen] = useState(false);
 
   const colorFor = (i: number) => (multi ? CATEGORICAL[i % CATEGORICAL.length] : BRAND);
-  const drillable = !!(spec.drilldown && onDrill);
-  const handleDrill = (p: any) => {
-    if (!drillable || !p) return;
-    const val = p[spec.x] ?? p.name ?? p.payload?.[spec.x];
-    if (val != null && val !== OTHER) onDrill!(fl(val), spec.drilldown!);
-  };
 
   const pieData = chartData.map((d) => ({ [spec.x]: d[spec.x], __v: plotSeries.reduce((s, ps) => s + (Number(d[ps.key]) || 0), 0) }));
 
@@ -104,8 +97,7 @@ export default function ChartView({
       ) : kind === "area" ? (
         <Area key={ps.key} name={ps.name} type="monotone" dataKey={ps.key} stroke={colorFor(i)} fill={colorFor(i)} fillOpacity={0.15} strokeWidth={2} />
       ) : (
-        <Bar key={ps.key} name={ps.name} dataKey={ps.key} fill={colorFor(i)} radius={horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]} maxBarSize={horizontal ? 22 : 64}
-          onClick={(e: any) => handleDrill(e?.payload ?? e)} cursor={drillable ? "pointer" : "default"}>
+        <Bar key={ps.key} name={ps.name} dataKey={ps.key} fill={colorFor(i)} radius={horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]} maxBarSize={horizontal ? 22 : 64}>
           {!multi && chartData.map((_, idx) => <Cell key={idx} fill={BRAND} />)}
           {showLabels && (
             <LabelList dataKey={ps.key} position={horizontal ? "right" : "top"}
@@ -159,8 +151,7 @@ export default function ChartView({
             <PieChart>
               <Tooltip content={(p: any) => <CustomTooltip {...p} fmt={fl} />} />
               <Legend wrapperStyle={{ fontSize: 12 }} formatter={(v: any) => fl(v)} />
-              <Pie data={pieData} dataKey="__v" nameKey={spec.x} cx="50%" cy="50%" outerRadius={95} innerRadius={45} paddingAngle={2}
-                onClick={(e: any) => handleDrill(e?.payload ?? e)} cursor={drillable ? "pointer" : "default"}>
+              <Pie data={pieData} dataKey="__v" nameKey={spec.x} cx="50%" cy="50%" outerRadius={95} innerRadius={45} paddingAngle={2}>
                 {pieData.map((_, i) => <Cell key={i} fill={CATEGORICAL[i % CATEGORICAL.length]} stroke="#fff" strokeWidth={2} />)}
               </Pie>
             </PieChart>
@@ -198,7 +189,6 @@ export default function ChartView({
         {isPivot && chartType !== "pie" && <p className="text-[11px] text-ink-faint">Grouped by {pretty(groupKey!)}.</p>}
         {tooManyGroups && <p className="text-[11px] text-ink-faint">{pretty(groupKey!)} has {groupDistinct} values — showing totals by {pretty(spec.x)}; use Table for the full breakdown.</p>}
         {folded > 0 && !isPivot && <p className="text-[11px] text-ink-faint">Top {MAX_CATS_BAR - 1} shown; the rest grouped as “Other”. Use Table for all.</p>}
-        {drillable && view === "chart" && <p className="text-[11px] text-ink-faint">Tip: click a {chartType === "pie" ? "slice" : "bar"} to drill into {pretty(spec.drilldown!)}.</p>}
       </div>
     </figure>
   );
