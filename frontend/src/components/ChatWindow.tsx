@@ -12,9 +12,9 @@ import {
 } from "../api";
 import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
 import Avatar from "./Avatar";
+import OrbMark from "./OrbMark";
 import nhaLogo from "../assets/logos/nha.svg";
 import abdmLogo from "../assets/logos/abdm.png";
-import copilotMark from "../assets/logos/copilot-mark.svg";
 import { applySuggestion, suggest } from "../lib/suggest";
 import Explorer from "./Explorer";
 import MessageBubble, { type ChatMessage, type TurnState } from "./MessageBubble";
@@ -307,7 +307,7 @@ export default function ChatWindow({
       <main className="flex-1 space-y-5 overflow-y-auto px-3.5 py-5 sm:px-5">
         {messages.length === 0 && (
           <div className="mx-auto max-w-[620px] pt-10 text-center sm:pt-20">
-            <img src={copilotMark} alt="NHA Analytics Co-Pilot" className="mx-auto mb-4 h-20 w-20 sm:h-24 sm:w-24" draggable={false} />
+            <OrbMark size={96} className="mx-auto mb-4 !h-20 !w-20 sm:!h-24 sm:!w-24" />
             <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-ink sm:text-[26px]">
               Ask about ABDM adoption data
             </h2>

@@ -405,6 +405,10 @@ identical, solid-looking still image. What we learned getting there:
   writes `copilot-mark.svg`), so it is crisp at any size: large on the start
   screen, 32 px beside answers, and the browser tab icon. It also replaces a
   canvas per finished message with one shared image.
+- **On the start screen the mark turns slowly** (`OrbMark.tsx`): the package's
+  geometry drawn on a canvas sized for 96 px, not the 32 px live orb scaled up
+  (which blurs). It starts on the static mark's frame, pauses when hidden or
+  off screen, and falls back to the still SVG under reduced motion.
 - The moving and resting orb use the same 32 px slot, so the bubble does not shift when the
   answer arrives.
 

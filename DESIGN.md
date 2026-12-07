@@ -153,8 +153,12 @@ PowerPoint and Excel exports keep Trebuchet MS, which every office PC has.
   Answers sit beside the 32px orb with no card around them.
 - Ask bar: one rounded bar at the foot with the mic inside, then the
   disclaimer and the support line, on every screen size.
-- Start screen: the identity mark (96px, 80px on phones), a heading, one line
-  of help, and the suggested questions in two columns (one column on phones).
+- Start screen: the identity mark (96px, 80px on phones), slowly turning, a
+  heading, one line of help, and the suggested questions in two columns (one
+  column on phones). The mark animates via `OrbMark.tsx`, which draws the same
+  geometry crisply at any size, starts on the static mark's frame, pauses when
+  hidden or off screen, and shows the still SVG under reduced motion. Nothing
+  else moves on that screen, so it stays the only moving element.
 
 ## Elevation & Depth
 
