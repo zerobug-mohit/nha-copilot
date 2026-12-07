@@ -89,6 +89,16 @@ class Settings(BaseSettings):
     clarify_max_rounds: int = 2  # rounds of clarifying questions before confirming
     # Reasoning step: list the readings of the question; ask when they give different numbers.
     clarify_reasoning: bool = True
+    # While the confirm card waits for the user, run plan → write_sql → check_sql
+    # in the background on exactly the state the card shows; after "yes" the
+    # graph reuses those steps only if its state is identical (graph/speculate.py).
+    precompute_on_confirm: bool = True
+    # Reuse model replies when a step's exact prompt was already answered in a turn
+    # that ended with an answer (nl_to_sql/llm_cache.py). Keyed by everything the
+    # model sees + model settings + data-profile build; SQL always runs live.
+    llm_cache: bool = True
+    llm_cache_path: str = "llm_cache.sqlite"
+    llm_cache_ttl_hours: float = 168.0
     # Questions that may be asked AFTER confirmation, when doubt appears while
     # planning or when every query attempt failed (the tool asks instead of giving up).
     clarify_late_max_rounds: int = 2

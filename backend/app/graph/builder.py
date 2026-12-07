@@ -37,7 +37,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from app.config import get_settings
-from app.graph import nodes
+from app.graph import nodes, speculate
+from app.nl_to_sql import llm_cache
 from app.graph.state import TURN_DEFAULTS, GraphState
 from app.graph.plain import plain_all, plain_result
 
@@ -53,9 +54,9 @@ def build_graph() -> StateGraph:
     g.add_node("reason", nodes.reason)
     g.add_node("rescue", nodes.rescue)
     g.add_node("confirm", nodes.confirm)
-    g.add_node("plan", nodes.plan)
-    g.add_node("write_sql", nodes.write_sql)
-    g.add_node("check_sql", nodes.check_sql)
+    g.add_node("plan", nodes.ahead("plan", nodes.plan))
+    g.add_node("write_sql", nodes.ahead("write_sql", nodes.write_sql))
+    g.add_node("check_sql", nodes.ahead("check_sql", nodes.check_sql))
     g.add_node("run_query", nodes.run_query)
     g.add_node("analyze", nodes.analyze)
     g.add_node("finish", nodes.finish)
@@ -147,13 +148,18 @@ def stream_turn(*, username: str, role: str, session_id: str | None,
     config = thread_config(username, session_id)
     yield "session", {"session_id": session_id}
 
+    thread_id = config["configurable"]["thread_id"]
     if resume is not None:
         if pending_interrupt(graph, config) is None:
             yield "error", {"message": "There is nothing waiting for an answer in this session."}
             return
         # Role always comes from the CURRENT token, not the stored state.
         inp: Any = Command(resume=resume, update={"role": role})
+        scope = llm_cache.scope_for(thread_id) or llm_cache.new_turn(thread_id)
     else:
+        speculate.cancel(thread_id)  # a new message: drop work done ahead
+        # Asked again in this session (often doubt about the first answer): fresh replies.
+        scope = llm_cache.new_turn(thread_id, bypass=_asked_before(graph, config, message or ""))
         inp = new_turn_input(message or "", role, username, session_id, today=today)
         # A new message while a turn is paused (the user typed instead of using
         # the form): keep the paused exchange in history so a reply like "by
@@ -167,16 +173,37 @@ def stream_turn(*, username: str, role: str, session_id: str | None,
             ])[-20:]
 
     paused = False
-    for mode, chunk in graph.stream(inp, config, stream_mode=["custom", "updates"]):
-        if mode == "custom":
-            yield "step", chunk
-        elif mode == "updates" and "__interrupt__" in chunk:
-            payload = plain_all(dict(chunk["__interrupt__"][0].value), frozenset({"type"}))
-            paused = True
-            yield payload.get("type", "clarify"), payload
+    token = llm_cache.activate(scope)
+    try:
+        for mode, chunk in graph.stream(inp, config, stream_mode=["custom", "updates"]):
+            if mode == "custom":
+                yield "step", chunk
+            elif mode == "updates" and "__interrupt__" in chunk:
+                payload = plain_all(dict(chunk["__interrupt__"][0].value), frozenset({"type"}))
+                paused = True
+                yield payload.get("type", "clarify"), payload
+    except BaseException:
+        llm_cache.finish_turn(thread_id, answered=False)
+        raise
+    finally:
+        llm_cache.deactivate(token)
     if not paused:
         result = graph.get_state(config).values.get("result") or {}
+        llm_cache.finish_turn(thread_id, answered=result.get("action") == "answer")
         yield "result", plain_result(result)
+
+
+def _asked_before(graph, config, message: str) -> bool:
+    norm = lambda t: " ".join(str(t or "").lower().split())  # noqa: E731
+    if not norm(message):
+        return False
+    try:
+        values = graph.get_state(config).values or {}
+    except Exception:  # noqa: BLE001
+        return False
+    earlier = [values.get("question")] + [h.get("content") for h in values.get("history") or []
+                                          if isinstance(h, dict) and h.get("role") == "user"]
+    return norm(message) in {norm(q) for q in earlier if q}
 
 
 def run_auto(question: str, role: str, today: str | None = None) -> dict:

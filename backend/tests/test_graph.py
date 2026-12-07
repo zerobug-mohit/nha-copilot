@@ -487,3 +487,210 @@ def test_empty_threshold_with_nothing_to_ask_answers_none(env, monkeypatch):
     res = last(run(resume={"confirmed": True}), "result")
     assert res["action"] == "answer" and res["rows"] == []
     assert "Nothing passes the threshold" in res["answer"] or "no value is below 20" in res["answer"]
+
+
+# --------------------------------------------------------------------------- #
+# Work ahead while the confirm card waits (speculate.py)
+# --------------------------------------------------------------------------- #
+from app.graph import speculate  # noqa: E402
+
+
+def _answer_with(precompute, monkeypatch, resume, llm=None, session_id="spec", role="analyst"):
+    monkeypatch.setattr(get_settings(), "precompute_on_confirm", precompute)
+    llm = llm or ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    ev = run("Scan & Share transactions by state", session_id=session_id)
+    assert last(ev, "confirm")
+    ev2 = run(resume=resume, session_id=session_id, role=role)
+    return llm, ev2, last(ev2, "result")
+
+
+def test_work_done_ahead_gives_the_identical_answer(env, monkeypatch):
+    _, ev_off, off = _answer_with(False, monkeypatch, {"confirmed": True}, session_id="off")
+    llm, ev_on, on = _answer_with(True, monkeypatch, {"confirmed": True}, session_id="on")
+    assert on == off  # same answer, SQL, rows, chart, plan
+    # every step after "yes" was computed once, ahead, and reused (not run twice)
+    assert len(llm.prompts_for("plan")) == 1 and len(llm.prompts_for("sql")) == 1
+    labels = [d["label"] for e, d in ev_on if e == "step"]
+    assert labels == [d["label"] for e, d in ev_off if e == "step"]  # same progress shown
+    assert not speculate.pending("u:on")
+
+
+def test_correction_discards_the_work_done_ahead(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "precompute_on_confirm", True)
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    run("Scan & Share transactions by state", session_id="corr")
+    old = speculate._store["u:corr"]
+    ev = run(resume={"confirmed": False, "correction": "only Bihar"}, session_id="corr")
+    assert old.cancelled  # work for the old card is never used
+    assert "only Bihar" in llm.prompts_for("understanding")[-1]
+    assert last(ev, "confirm")  # the corrected request gets a fresh card (and fresh work ahead)
+    new = speculate._store.get("u:corr")
+    assert new is not None and new is not old and new.start_key != old.start_key
+
+
+def test_changed_role_on_resume_runs_live(env, monkeypatch):
+    llm, _, res = _answer_with(True, monkeypatch, {"confirmed": True}, session_id="role", role="senior_analyst")
+    assert res["action"] == "answer"
+    assert len(llm.prompts_for("plan")) == 2  # ahead (for the old role) + live (for the new one)
+    assert "senior_analyst" in llm.prompts_for("sql")[-1]
+
+
+def test_work_done_ahead_never_crosses_sessions(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "precompute_on_confirm", True)
+    set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]}))
+    run("Scan & Share transactions by state", session_id="a")
+    state = builder.get_chat_graph().get_state(builder.thread_config("u", "a")).values
+    assert speculate.take("u:b", "plan", {**state, "confirmed": True}) is None  # another session
+    assert speculate.take("other:a", "plan", {**state, "confirmed": True}) is None  # another user
+
+
+def test_background_failure_falls_back_to_live(env, monkeypatch):
+    calls = {"n": 0}
+    real_plan = nodes.plan
+
+    def flaky_plan(state):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("background hiccup")
+        return real_plan(state)
+
+    monkeypatch.setitem(nodes._SPEC_NODES, "plan", flaky_plan)
+    llm, _, res = _answer_with(True, monkeypatch, {"confirmed": True}, session_id="flaky")
+    assert res["action"] == "answer" and res["sql"] == SQL_OK
+
+
+def test_new_message_cancels_the_work_done_ahead(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "precompute_on_confirm", True)
+    set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]}))
+    run("Scan & Share transactions by state", session_id="new")
+    old = speculate._store["u:new"]
+    run("Scan & Share transactions in Kerala", session_id="new")  # typed instead of confirming
+    assert old.cancelled
+
+
+def test_auto_mode_never_works_ahead(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "precompute_on_confirm", True)
+    set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]}))
+    before = dict(speculate._store)
+    assert builder.run_auto("Scan & Share transactions by state", role="analyst")["action"] == "answer"
+    assert speculate._store == before
+
+
+# --------------------------------------------------------------------------- #
+# Reuse of model replies for repeated questions (llm_cache.py)
+# --------------------------------------------------------------------------- #
+def _cache_on(monkeypatch):
+    monkeypatch.setattr(get_settings(), "llm_cache", True)
+    monkeypatch.setattr(get_settings(), "clarify_confirm", "never")
+
+
+def _script():
+    return ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
+
+
+def test_repeated_question_reuses_replies_and_gives_the_same_answer(env, monkeypatch):
+    _cache_on(monkeypatch)
+    first_llm = _script()
+    set_llm_client(first_llm)
+    first = last(run("Scan & Share transactions by state", session_id="c1"), "result")
+    assert first_llm.calls  # the model was asked
+    again_llm = _script()
+    set_llm_client(again_llm)
+    again = last(run("Scan & Share transactions by state", session_id="c2"), "result")
+    assert again == first
+    assert again_llm.calls == []  # every step's reply came from the cache
+    assert len(env.ran) >= 2  # …but the query ran on the data both times
+
+
+def test_failed_turn_leaves_nothing_cached(env, monkeypatch):
+    _cache_on(monkeypatch)
+    bq = FakeBQ(dry_errors=["bad"] * 50)
+    monkeypatch.setattr(nodes, "get_bigquery_client", lambda: bq)
+    set_llm_client(ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL],
+                                "rescue": [{"reasoning": "technical", "unclear": False}]}))
+    assert last(run("Scan & Share transactions by state", session_id="f1"), "result")["action"] == "error"
+    monkeypatch.setattr(nodes, "get_bigquery_client", lambda: env)
+    fresh = _script()
+    set_llm_client(fresh)
+    assert last(run("Scan & Share transactions by state", session_id="f2"), "result")["action"] == "answer"
+    assert fresh.prompts_for("sql")  # nothing from the failed turn was reused
+
+
+def test_same_question_again_in_the_same_session_gets_fresh_replies(env, monkeypatch):
+    _cache_on(monkeypatch)
+    set_llm_client(_script())
+    run("Scan & Share transactions by state", session_id="s")
+    fresh = _script()
+    set_llm_client(fresh)
+    assert last(run("Scan & Share transactions by state", session_id="s"), "result")["action"] == "answer"
+    assert fresh.prompts_for("understanding") and fresh.prompts_for("sql")
+
+
+def test_any_difference_in_what_the_model_sees_is_a_miss(env, monkeypatch):
+    _cache_on(monkeypatch)
+    set_llm_client(_script())
+    run("Scan & Share transactions by state", session_id="r1", role="analyst")
+    other_role = _script()
+    set_llm_client(other_role)
+    run("Scan & Share transactions by state", session_id="r2", role="senior_analyst")
+    assert other_role.prompts_for("sql")  # the role is in the SQL prompt: no reuse
+    from app.semantic import profile
+    profile.set_profile({"tables": {}, "built_at": 12345.0})  # data refreshed
+    after_refresh = _script()
+    set_llm_client(after_refresh)
+    run("Scan & Share transactions by state", session_id="r3", role="analyst")
+    assert after_refresh.prompts_for("understanding")  # new data profile: no reuse
+
+
+def test_cache_off_by_default_in_tests_and_off_switch_works(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "clarify_confirm", "never")
+    set_llm_client(_script())
+    run("Scan & Share transactions by state", session_id="o1")
+    again = _script()
+    set_llm_client(again)
+    run("Scan & Share transactions by state", session_id="o2")
+    assert again.prompts_for("sql")
+
+
+def test_work_ahead_and_cache_together(env, monkeypatch):
+    monkeypatch.setattr(get_settings(), "llm_cache", True)
+    monkeypatch.setattr(get_settings(), "precompute_on_confirm", True)
+    set_llm_client(_script())
+    run("Scan & Share transactions by state", session_id="w1")
+    first = last(run(resume={"confirmed": True}, session_id="w1"), "result")
+    again = _script()
+    set_llm_client(again)
+    run("Scan & Share transactions by state", session_id="w2")
+    second = last(run(resume={"confirmed": True}, session_id="w2"), "result")
+    assert second == first and again.calls == []  # replies from the work done ahead were cached too
+
+
+def test_empty_threshold_on_the_last_attempt_still_asks(env, monkeypatch):
+    """Nothing passed '< 20%' on the final allowed attempt: still a doubt → ask (it
+    used to fall through to the empty answer without rescue)."""
+    _threshold_empty_env(monkeypatch)
+    monkeypatch.setattr(get_settings(), "sql_max_attempts", 1)
+    rescue = {"reasoning": "share of which total?", "unclear": True,
+              "question": "Should each state's share be of the national total for the period, or of its own total?",
+              "options": ["National total for the period", "Its own all-time total"]}
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL], "rescue": [rescue]})
+    set_llm_client(llm)
+    run("which states have less than 20% of total Scan & Share")
+    cl = last(run(resume={"confirmed": True}), "clarify")
+    assert cl and "share" in cl["questions"][0]["question"]
+    assert "NOTHING passed its threshold" in llm.prompts_for("rescue")[0]
+
+
+def test_empty_without_threshold_on_the_last_attempt_is_answered_honestly(env, monkeypatch):
+    monkeypatch.setattr(nodes, "get_bigquery_client",
+                        lambda: FakeBQ(results=[QueryResult(columns=["n"], rows=[], row_count=0)]))
+    from app.graph import sql_verify
+    monkeypatch.setattr(sql_verify, "diagnose_empty", lambda sql, bq: ["No rows match state_code = 99"])
+    monkeypatch.setattr(get_settings(), "sql_max_attempts", 1)
+    llm = ScriptedLLM({"understanding": [understanding()], "plan": [PLAN], "sql": [SQL]})
+    set_llm_client(llm)
+    run("Scan & Share in a state with no data")
+    res = last(run(resume={"confirmed": True}), "result")
+    assert res["action"] == "answer" and res["rows"] == [] and not llm.prompts_for("rescue")

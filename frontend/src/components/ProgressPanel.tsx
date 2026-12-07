@@ -1,5 +1,35 @@
 import { useState } from "react";
+import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import type { StepEvent } from "../api";
+
+/** Brand teal (tailwind `brand`), so the orb matches the rest of the UI. */
+const ORB_TINT = "#0f7c8b";
+
+/** Which orb animation fits the step being worked on (by its id prefix). */
+export function orbStateFor(stepId: string | undefined, paused: boolean): OrbState {
+  if (paused) return "listening";
+  // ids look like "ground", "sql-2", "check-1-r1", "clarify-l1"
+  const base = (stepId ?? "").split("-")[0];
+  switch (base) {
+    case "ground":
+      return "searching";
+    case "reason":
+    case "rescue":
+      return "solving";
+    case "plan":
+      return "shaping";
+    case "sql":
+    case "analyze":
+      return "composing";
+    case "check":
+      return "connecting";
+    case "clarify":
+    case "confirm":
+      return "listening";
+    default:
+      return "working";
+  }
+}
 
 /** Merge a step event into the list: same id updates in place, new id appends. */
 export function mergeStep(steps: StepEvent[], ev: StepEvent): StepEvent[] {
@@ -76,10 +106,16 @@ export default function ProgressPanel({
             <path d="M9 6l6 6-6 6" />
           </svg>
         )}
-        {active && running && !paused && (
-          <span className="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-brand/25 border-t-brand" />
+        {active && (running || waiting) && (
+          <span className="-my-0.5 inline-flex shrink-0" aria-hidden>
+            <ThinkingOrb
+              size={20}
+              theme="light"
+              color={ORB_TINT}
+              state={orbStateFor(running?.id ?? latest?.id, paused || (!running && waiting))}
+            />
+          </span>
         )}
-        {active && (paused || (!running && waiting)) && <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-gold" />}
         <span className="min-w-0 truncate">
           <span className={active && running && !paused ? "shimmer-text" : ""}>{summary}</span>
           {detail && !expanded && <span className="ml-1.5 font-normal text-ink-muted/80">· {detail}</span>}

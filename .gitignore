@@ -7,6 +7,7 @@ backend/query_log.sqlite
 backend/graph_state.sqlite*
 backend/data_profile.json
 backend/data_profile.probes.json
+backend/llm_cache.sqlite
 backend/.pytest_cache/
 
 # Node / frontend

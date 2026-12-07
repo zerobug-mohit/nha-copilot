@@ -129,6 +129,7 @@ def main() -> None:
     load_schemas()
     s = get_settings()
     s.clarify_confirm = "always"  # exactly as in the chat UI
+    s.llm_cache = False  # each run must ask the model (3 runs measure its variation)
     graph = builder.build_graph().compile(
         checkpointer=SqliteSaver(sqlite3.connect(":memory:", check_same_thread=False)))
     builder.get_chat_graph = lambda: graph
