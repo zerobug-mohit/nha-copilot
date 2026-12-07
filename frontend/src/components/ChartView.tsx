@@ -12,10 +12,10 @@ import {
   compact, pretty, toNum, MAX_CATS_BAR, OTHER, type ChartType,
 } from "../lib/chartEngine";
 
-const BRAND = "#0f7c8b";
+const BRAND = "#264488"; // ABDM navy
 const CATEGORICAL = ["#2a78d6", "#1baf7a", "#eda100", "#008300", "#4a3aa7", "#e34948", "#e87ba4", "#eb6834"];
-const AXIS = "#6a7b83";
-const GRID = "#e2e7ea";
+const AXIS = "#6b7280";
+const GRID = "#e5e7eb";
 
 type View = "chart" | "table";
 
@@ -65,6 +65,7 @@ export default function ChartView({
   const { horizontal, chartHeight, showLabels } = layout(spec, analysis, chartData, chartType, multi);
 
   const [view, setView] = useState<View>("chart");
+  const [exportOpen, setExportOpen] = useState(false);
 
   const colorFor = (i: number) => (multi ? CATEGORICAL[i % CATEGORICAL.length] : BRAND);
   const drillable = !!(spec.drilldown && onDrill);
@@ -115,26 +116,30 @@ export default function ChartView({
     );
 
   return (
-    <figure className="mt-3 rounded-lg border border-line bg-surface p-3">
-      <figcaption className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[13px] font-semibold text-ink">{spec.title || "Result"}</span>
-        <div className="flex items-center gap-1">
-          <div className="flex overflow-hidden rounded border border-line">
-            {(["chart", "table"] as View[]).map((v) => (
-              <button key={v} onClick={() => setView(v)}
-                className={`px-2 py-0.5 text-[11px] capitalize transition ${view === v ? "bg-ink text-white" : "bg-surface text-ink-muted hover:bg-surface-alt"}`}>{v}</button>
-            ))}
-          </div>
+    <figure className="mt-3 rounded-xl border border-line bg-surface p-3.5 sm:p-4">
+      <figcaption className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[14.5px] font-semibold text-ink">{spec.title || "Result"}</span>
+        <div className="flex items-center gap-1.5">
+          <Segmented options={["chart", "table"]} value={view} onChange={(v) => setView(v as View)} />
           {view === "chart" && allowed.length > 1 && (
-            <div className="ml-1 flex overflow-hidden rounded border border-line">
-              {allowed.map((t) => (
-                <button key={t} onClick={() => setType(t)}
-                  className={`px-2 py-0.5 text-[11px] capitalize transition ${chartType === t ? "bg-brand text-white" : "bg-surface text-ink-muted hover:bg-brand-light"}`}>{t}</button>
-              ))}
-            </div>
+            <Segmented options={allowed} value={chartType} onChange={(t) => setType(t as ChartType)} />
           )}
-          <button onClick={exportPpt} title="Editable PowerPoint slide" className="rounded border border-line px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:border-brand hover:text-brand">PPT</button>
-          <button onClick={exportXlsx} title="Data as Excel" className="rounded border border-line px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:border-brand hover:text-brand">Excel</button>
+          <button onClick={exportPpt} title="Editable PowerPoint slide" className="hidden rounded-lg border border-line-strong px-2.5 py-1 text-[12.5px] font-medium text-ink-muted transition hover:border-brand hover:text-brand sm:inline-block">PPT</button>
+          <button onClick={exportXlsx} title="Data as Excel" className="hidden rounded-lg border border-line-strong px-2.5 py-1 text-[12.5px] font-medium text-ink-muted transition hover:border-brand hover:text-brand sm:inline-block">Excel</button>
+          {/* Phones: one Export button keeps the controls on one line */}
+          <div className="relative sm:hidden">
+            <button onClick={() => setExportOpen((o) => !o)} aria-expanded={exportOpen}
+              className="rounded-lg border border-line-strong px-2.5 py-1 text-[12.5px] font-medium text-ink-muted transition hover:border-brand hover:text-brand">Export</button>
+            {exportOpen && (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setExportOpen(false)} />
+                <div className="absolute right-0 z-20 mt-1.5 w-40 rounded-lg border border-line bg-surface p-1 shadow-pop">
+                  <button onClick={() => { setExportOpen(false); exportPpt(); }} className="w-full rounded-md px-3 py-2 text-left text-[13px] text-ink hover:bg-surface-alt">PowerPoint slide</button>
+                  <button onClick={() => { setExportOpen(false); exportXlsx(); }} className="w-full rounded-md px-3 py-2 text-left text-[13px] text-ink hover:bg-surface-alt">Excel data</button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </figcaption>
 
@@ -196,6 +201,20 @@ export default function ChartView({
         {drillable && view === "chart" && <p className="text-[11px] text-ink-faint">Tip: click a {chartType === "pie" ? "slice" : "bar"} to drill into {pretty(spec.drilldown!)}.</p>}
       </div>
     </figure>
+  );
+}
+
+/** A small segmented control (Chart / Table, Bar / Pie …). */
+function Segmented({ options, value, onChange }: { options: readonly string[]; value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="flex rounded-lg bg-surface-alt p-0.5" role="group">
+      {options.map((o) => (
+        <button key={o} onClick={() => onChange(o)} aria-pressed={value === o}
+          className={`rounded-md px-2.5 py-0.5 text-[12.5px] capitalize transition ${
+            value === o ? "bg-surface font-medium text-brand shadow-soft" : "text-ink-muted hover:text-ink"
+          }`}>{o}</button>
+      ))}
+    </div>
   );
 }
 

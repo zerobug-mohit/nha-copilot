@@ -39,7 +39,7 @@ export default function HeadlineTile({
 
   const up = (cmp?.change_pct ?? 0) > 0;
   return (
-    <div className="mt-2.5 rounded-lg border border-line bg-surface-alt/60 px-4 py-3">
+    <div className="mt-3 rounded-xl bg-surface-alt px-4 py-3">
       <div className="text-[11px] font-medium uppercase tracking-wide text-ink-muted">{label}</div>
       <div className="mt-0.5 text-2xl font-semibold tabular-nums text-ink">{fmtNum(value)}</div>
       {cmp?.available && (

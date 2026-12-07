@@ -1,6 +1,6 @@
 # NHA Analytics Co-Pilot (Prototype)
 
-[![Live App](https://img.shields.io/badge/%F0%9F%9A%80%20Live%20App-Open-0f7c8b?style=for-the-badge)](https://zerobug-mohit.github.io/nha-copilot/)
+[![Live App](https://img.shields.io/badge/%F0%9F%9A%80%20Live%20App-Open-264488?style=for-the-badge)](https://zerobug-mohit.github.io/nha-copilot/)
 
 > **Live demo:** https://zerobug-mohit.github.io/nha-copilot/
 

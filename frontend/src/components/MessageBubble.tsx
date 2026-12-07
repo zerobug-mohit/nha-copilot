@@ -135,7 +135,7 @@ export default function MessageBubble({
             </svg>
           </button>
         )}
-        <div className="max-w-[80%] whitespace-pre-wrap rounded-lg rounded-br-sm bg-brand px-4 py-2 text-sm text-white shadow-soft">
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-[18px] rounded-br-[4px] bg-surface-alt px-4 py-2.5 text-[15px] text-ink sm:max-w-[80%]">
           {msg.text}
         </div>
       </div>
@@ -148,7 +148,7 @@ export default function MessageBubble({
     return (
       <div className="flex justify-start gap-2 animate-in">
         <Avatar live={turn.status === "running" || turn.status === "paused"} />
-        <div className="w-full max-w-[85%] rounded-lg rounded-tl-sm border border-line bg-surface px-4 py-3 shadow-soft">
+        <div className="min-w-0 flex-1 pt-0.5">
           <ProgressPanel steps={turn.steps} active={turn.status === "running" || turn.status === "paused"}
             paused={turn.status === "paused"} />
           <TurnPauses
@@ -166,10 +166,10 @@ export default function MessageBubble({
   const headline = action === "answer" ? singleNumber(data?.columns ?? [], data?.rows ?? []) : null;
   const tone =
     action === "error"
-      ? "border-danger-border bg-danger-bg"
+      ? "rounded-xl border border-danger-border bg-danger-bg px-4 py-3"
       : action === "out_of_scope" || action === "clarify"
-      ? "border-gold-border bg-gold-bg"
-      : "border-line bg-surface";
+      ? "rounded-xl border border-gold-border bg-gold-bg px-4 py-3"
+      : "pt-0.5";
 
   const badge =
     action === "error"
@@ -193,7 +193,7 @@ export default function MessageBubble({
   return (
     <div className="flex justify-start gap-2 animate-in">
       <Avatar />
-      <div className={`w-full max-w-[85%] rounded-lg rounded-tl-sm border px-4 py-3 shadow-soft ${tone}`}>
+      <div className={`min-w-0 flex-1 ${tone}`}>
         {turn && <ProgressPanel steps={turn.steps} active={false} />}
         {turn && <TurnPauses pauses={turn.pauses} />}
         {badge && (
@@ -201,7 +201,7 @@ export default function MessageBubble({
             {badge.label}
           </span>
         )}
-        <div className={`whitespace-pre-wrap text-sm text-ink ${turn?.pauses.length ? "mt-2.5" : ""}`}>{msg.text}</div>
+        <div className={`whitespace-pre-wrap text-[15px] text-ink ${turn?.pauses.length ? "mt-2.5" : ""}`}>{msg.text}</div>
         {data?.analysis && (
           <AnalysisBlock analysis={data.analysis} />
         )}
@@ -214,7 +214,7 @@ export default function MessageBubble({
                 <button
                   key={opt}
                   onClick={() => onQuickReply(opt)}
-                  className="rounded-full border border-brand/40 bg-brand-light px-3 py-1 text-[12px] font-medium text-brand-dark transition hover:bg-brand hover:text-white"
+                  className="rounded-full border border-line-strong bg-surface px-3 py-1 text-[12.5px] font-medium text-ink-muted transition hover:border-brand hover:text-brand"
                 >
                   {opt}
                 </button>
@@ -230,7 +230,7 @@ export default function MessageBubble({
                 <button
                   key={ex}
                   onClick={() => onQuickReply(ex)}
-                  className="rounded-full border border-brand/40 bg-brand-light px-3 py-1 text-left text-[12px] font-medium text-brand-dark transition hover:bg-brand hover:text-white"
+                  className="rounded-full border border-line-strong bg-surface px-3 py-1 text-left text-[12.5px] font-medium text-ink-muted transition hover:border-brand hover:text-brand"
                 >
                   {ex}
                 </button>
@@ -258,7 +258,7 @@ export default function MessageBubble({
                   type="button"
                   title={f.question}
                   onClick={() => onQuickReply(f.question)}
-                  className="rounded-full border border-brand/40 bg-brand-light px-3 py-1 text-[12px] font-medium text-brand-dark transition hover:bg-brand hover:text-white"
+                  className="rounded-full border border-line-strong bg-surface px-3 py-1 text-[12.5px] font-medium text-ink-muted transition hover:border-brand hover:text-brand"
                 >
                   {f.label}
                 </button>
@@ -342,10 +342,10 @@ function AnalysisBlock({
   const trends = analysis.trends ?? [];
   if (insights.length === 0 && trends.length === 0) return null;
   return (
-    <div className="mt-2.5 space-y-2.5 rounded-lg border border-line bg-surface-alt/50 p-3">
+    <div className="mt-3 space-y-2.5 rounded-xl bg-surface-alt px-4 py-3">
       {insights.length > 0 && (
         <div>
-          <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-brand-dark">
+          <div className="mb-1 flex items-center gap-1.5 text-[12.5px] font-semibold text-brand">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1h6c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2Z" />
             </svg>
@@ -353,7 +353,7 @@ function AnalysisBlock({
           </div>
           <ul className="space-y-1">
             {insights.map((it, i) => (
-              <li key={i} className="flex gap-2 text-[13px] text-ink">
+              <li key={i} className="flex gap-2 text-[14px] text-ink-muted">
                 <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
                 <span>{it}</span>
               </li>
@@ -363,7 +363,7 @@ function AnalysisBlock({
       )}
       {trends.length > 0 && (
         <div>
-          <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-brand-dark">
+          <div className="mb-1 flex items-center gap-1.5 text-[12.5px] font-semibold text-brand">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 17l6-6 4 4 8-8M21 7v5M21 7h-5" />
             </svg>
@@ -371,7 +371,7 @@ function AnalysisBlock({
           </div>
           <ul className="space-y-1">
             {trends.map((it, i) => (
-              <li key={i} className="flex gap-2 text-[13px] text-ink">
+              <li key={i} className="flex gap-2 text-[14px] text-ink-muted">
                 <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-gold" />
                 <span>{it}</span>
               </li>
@@ -427,7 +427,7 @@ function ClarifyForm({
                   className={`rounded-full px-3 py-1 text-[12px] font-medium transition ${
                     selected
                       ? "bg-brand text-white"
-                      : "border border-brand/40 bg-brand-light text-brand-dark hover:bg-brand hover:text-white"
+                      : "border border-line-strong bg-surface text-ink-muted hover:border-brand hover:text-brand"
                   }`}
                 >
                   {opt}

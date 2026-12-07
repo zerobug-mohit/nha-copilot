@@ -63,13 +63,14 @@ export default function WeeklyReport({ token }: { token: string }) {
     <div className="relative">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-muted transition hover:border-brand hover:text-brand"
+        className="flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-[13px] font-medium text-ink-muted transition hover:border-brand hover:text-brand"
         title="Download a weekly PowerPoint report"
+        aria-label="Weekly report"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" />
         </svg>
-        Weekly report
+        <span>Weekly report</span>
       </button>
 
       {open && (

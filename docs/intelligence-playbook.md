@@ -378,21 +378,51 @@ While a turn is live (running, or paused on a question / the confirm card) the
 co-pilot's avatar is a thinking orb (`thinking-orbs` package, MIT, no
 dependencies, installed with `--ignore-scripts`): the `composing` variant, drawn
 at the detailed 64 px preset and scaled to the 32 px avatar slot
-(`[&_canvas]:!size-8`), tinted brand teal, `theme="light"`. When the answer is
-posted the solid teal sparkle badge returns. What we learned getting there:
+(`[&_canvas]:!size-8`), tinted ABDM navy, `theme="light"`. When the answer is
+posted, the same orb comes to rest: held on one fixed frame of the
+`composing` animation (t = 3 s, via the package's `frame` prop) and drawn
+denser (`dots` 1.6, `dotSize` 1.1), so every finished answer shows the
+identical, solid-looking still image. What we learned getting there:
 
 - **One animation, in one place.** An orb in the progress line *and* the avatar
   was two things moving side by side; the progress line now carries text only.
 - **One variant, not one per step.** Switching animation with each step
   (searching, solving, shaping…) was tried; users preferred the single
   `composing` orb — steady, and the step text already says what is happening.
-- **Never show a frozen orb.** A paused orb on finished answers reads as
-  scattered dots; finished messages show the solid badge instead.
+- **Rest the orb on a chosen frame, never wherever it stopped.** The first
+  attempt paused the plain `working` orb at the sparse 32 px preset, at a
+  random moment, and it read as scattered dots. A generic sparkle badge and a
+  drawn "bands" badge were then tried and rejected: neither related to the orb.
+  Held frames of the other orb styles (globe, ring, constellation, strands)
+  were compared too. What works is the same `composing` orb at the 64 px
+  preset, held on one balanced frame and drawn denser, so it reads as a solid
+  shape at 32 px and the switch from "working" to "answered" is seamless.
 - **Use the 64 px preset scaled down**, not the 32 px one: the 32 preset is
   interpolated and looks sparse; the 64 preset scaled to 32 px matches the
   package's own "Thinking…" demo.
-- Orb and badge use the same 32 px slot, so the bubble does not shift when the
+- **The resting orb is a vector and the tool's identity mark.** It is drawn as
+  SVG from the package's own geometry (`frontend/scripts/make-orb-mark.mjs`
+  writes `copilot-mark.svg`), so it is crisp at any size: large on the start
+  screen, 32 px beside answers, and the browser tab icon. It also replaces a
+  canvas per finished message with one shared image.
+- The moving and resting orb use the same 32 px slot, so the bubble does not shift when the
   answer arrives.
+
+### Look and feel: modern AI chat in ABDM navy
+
+The visual system is recorded in `DESIGN.md` (tokens and rules); product facts
+are in `PRODUCT.md`. In short: the familiar AI-chat layout on a white page,
+ABDM navy (#264488) as the one accent, the NHA and ABDM logos in the header,
+Inter bundled with the app (no font download at runtime), Indian number
+formatting, and the orb as the only moving element. How it was chosen:
+- Six directions were shown side by side (an OPD-slip, an abdm.gov.in portal,
+  a metro-line, a star-atlas, a dark workbench, and modern AI chat). The user
+  kept the existing layout and took modern AI chat's colours, with the logos.
+- A static preview of the restyled screens (desktop answer, phone answer,
+  start screen) was approved before any code changed.
+- Phones are first-class: the header shortens to the logos and a menu, the
+  section switch spans the width, chart exports merge into one Export menu,
+  and the support line stays visible.
 
 ### Answer extras that never change the answer
 
@@ -667,7 +697,7 @@ harnesses.
 | Per-step thinking mode | `backend/app/nl_to_sql/client.py` (`llm_step`, `LLM_THINKING_*`) |
 | Plain language for users (no table/column names) | `backend/app/graph/plain.py`, `frontend/src/lib/chartEngine.ts` (`pretty`) |
 | Progress view (collapsed, current step only) | `frontend/src/components/ProgressPanel.tsx` |
-| Thinking orb while a turn is live, badge after | `frontend/src/components/Avatar.tsx` |
+| Thinking orb: moving while a turn is live, at rest after | `frontend/src/components/Avatar.tsx` |
 | Answer extras: feedback, follow-ups, suggestions, headline tile | `frontend/src/lib/{followups,suggest}.ts`, `backend/app/chat/compare.py`, `backend/app/meta/` |
 | Guardrails (input guard, read-only, no bulk / personal data, on-topic replies) | `backend/app/guardrails.py`, `backend/app/sql_safety/`, `docs/guardrails.md` |
 | Place resolution (longest match, uncertain compass districts) | `backend/app/semantic/geography.py`, `backend/app/nl_to_sql/pipeline.py` |

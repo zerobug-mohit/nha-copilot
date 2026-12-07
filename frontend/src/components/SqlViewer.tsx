@@ -35,7 +35,10 @@ export default function SqlViewer({ sql }: { sql: string }) {
         onClick={() => setOpen((o) => !o)}
         className="flex items-center gap-1.5 text-xs font-medium text-brand transition hover:text-brand-dark"
       >
-        <span className="text-[10px]">{open ? "▼" : "▶"}</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
+          className={`transition-transform ${open ? "rotate-90" : ""}`} aria-hidden>
+          <path d="M9 6l6 6-6 6" />
+        </svg>
         View query used to generate this insight
       </button>
       {open && (

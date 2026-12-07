@@ -1,8 +1,8 @@
 // Export a chart as an editable PowerPoint slide (native chart object).
 
-const BRAND = "0F7C8B";
+const BRAND = "264488";
 const CATEGORICAL = ["2A78D6", "1BAF7A", "EDA100", "008300", "4A3AA7", "E34948", "E87BA4", "EB6834"];
-const INK = "233139";
+const INK = "111827";
 const MUTED = "6A7B83";
 const FONT = "Trebuchet MS";
 

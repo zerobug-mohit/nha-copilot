@@ -62,11 +62,11 @@ export default function ProgressPanel({
   const expanded = open && canExpand;
 
   return (
-    <div className="mb-2 rounded-lg border border-line bg-surface-alt/60">
+    <div className="mb-2 rounded-[10px] border border-line bg-surface">
       <button
         onClick={() => canExpand && setOpen((o) => !o)}
         disabled={!canExpand}
-        className={`flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-medium text-ink-muted ${
+        className={`flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] font-medium text-ink-muted ${
           canExpand ? "hover:text-ink" : "cursor-default"
         }`}
         aria-expanded={canExpand ? expanded : undefined}

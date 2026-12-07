@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { login } from "../api";
+import nhaLogo from "../assets/logos/nha.svg";
+import abdmLogo from "../assets/logos/abdm.png";
 
 export default function Login({
   onLogin,
@@ -30,8 +32,10 @@ export default function Login({
       <div className="w-full max-w-sm animate-in">
         {/* Brand mark */}
         <div className="mb-6 text-center">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-lg bg-brand text-lg font-bold text-white shadow-pop">
-            NHA
+          <div className="mx-auto mb-4 flex w-fit items-center gap-3.5">
+            <img src={nhaLogo} alt="National Health Authority" className="h-10 w-auto" />
+            <span className="h-9 w-px bg-line" aria-hidden />
+            <img src={abdmLogo} alt="Ayushman Bharat Digital Mission" className="h-11 w-auto" />
           </div>
           <h1 className="text-xl font-semibold text-ink">NHA Analytics Co-Pilot</h1>
           <p className="mt-1 text-sm text-ink-muted">
@@ -41,11 +45,11 @@ export default function Login({
 
         <form
           onSubmit={submit}
-          className="rounded-lg border border-line bg-surface p-6 shadow-soft"
+          className="rounded-xl border border-line bg-surface p-6 shadow-pop"
         >
           <label className="mb-1 block text-sm font-medium text-ink">Username</label>
           <input
-            className="mb-4 w-full rounded border border-line-strong bg-surface px-3 py-2 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
+            className="mb-4 w-full rounded-lg border border-line-strong bg-surface px-3 py-2.5 text-[15px] outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             autoFocus
@@ -53,7 +57,7 @@ export default function Login({
           <label className="mb-1 block text-sm font-medium text-ink">Password</label>
           <input
             type="password"
-            className="mb-5 w-full rounded border border-line-strong bg-surface px-3 py-2 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
+            className="mb-5 w-full rounded-lg border border-line-strong bg-surface px-3 py-2.5 text-[15px] outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
