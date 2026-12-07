@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  fetchPage,
   fetchPlaces,
   NO_PLACES,
   sendFeedback,
@@ -207,6 +208,19 @@ export default function ChatWindow({
   }
 
   /** Answer the open pause (clarify or confirm) of message `index`. */
+  /** Append the next page of a list answer (guardrail-capped) to message `index`. */
+  async function loadMoreRows(index: number, queryId: string, offset: number) {
+    const r = await fetchPage(token, queryId, offset);
+    setMessages((ms) =>
+      ms.map((m, i) =>
+        i === index && m.data && m.data.page
+          ? { ...m, data: { ...m.data, rows: [...m.data.rows, ...r.rows],
+              page: { ...m.data.page, offset: r.offset, has_more: r.has_more, limit_reached: r.limit_reached } } }
+          : m
+      )
+    );
+  }
+
   function answerPause(index: number, resume: ClarifyAnswer | ConfirmAnswer, summary: string) {
     const msg = messages[index];
     if (!msg?.id || busy) return;
@@ -347,6 +361,7 @@ export default function ChatWindow({
             onFeedback={(queryId, rating, reason) => sendFeedback(token, queryId, rating, reason)}
             role={role}
             token={token}
+            onMoreRows={(queryId, offset) => loadMoreRows(i, queryId, offset)}
             onClarify={answerPause}
             onConfirm={answerPause}
           />

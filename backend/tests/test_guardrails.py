@@ -108,9 +108,21 @@ def test_raw_row_list_is_capped():
 def test_aggregates_and_short_lists_untouched():
     for q in (f"SELECT state_code, COUNT(*) AS n FROM {FAC} GROUP BY state_code",
               f"SELECT COUNT(DISTINCT hfr_id) FROM {FAC}",
-              f"SELECT DISTINCT facility_type FROM {FAC}",
               f"SELECT facility_name FROM {FAC} LIMIT 10"):
         assert G.cap_rows(q) == (q, None)
+
+
+def test_distinct_and_group_by_without_aggregates_are_lists():
+    for q in (f"SELECT DISTINCT fac_unique_id, facility_name FROM {FAC}",
+              f"SELECT facility_name, hfr_id FROM {FAC} GROUP BY facility_name, hfr_id"):
+        sql, cap = G.cap_rows(q)
+        assert cap == 100 and "LIMIT 100" in sql and "ORDER BY 1" in sql  # stable order for pages
+
+
+def test_page_sql_moves_one_page():
+    sql, _ = G.cap_rows(f"SELECT DISTINCT facility_name FROM {FAC}")
+    nxt = G.page_sql(sql, 100, 100)
+    assert "LIMIT 101" in nxt and "OFFSET 100" in nxt and "ORDER BY 1" in nxt
 
 
 def test_validator_scope_rules():

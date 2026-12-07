@@ -28,6 +28,8 @@ class GraphState(TypedDict, total=False):
     late_rounds: int  # questions asked AFTER confirmation (plan doubt, rescue)
     clarify_stage: str  # "early" (before confirm → re-ground) | "late" (→ re-plan)
     guard: str | None  # guardrail rule that blocked the message (app/guardrails.py), else None
+    list_cap: int | None  # rows a list query was capped to (guardrail G3), else None
+    page: dict[str, Any] | None  # paging info for a list cut at the cap ("Next 100 rows")
     intent: str  # data | chat | out_of_scope
     message: str
     examples: list[str]
@@ -59,6 +61,8 @@ class GraphState(TypedDict, total=False):
 
 TURN_DEFAULTS: dict[str, Any] = {
     "guard": None,
+    "list_cap": None,
+    "page": None,
     "failures": [],
     "late_rounds": 0,
     "clarify_stage": "early",

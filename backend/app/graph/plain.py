@@ -161,7 +161,7 @@ def plain_all(obj: Any, skip: frozenset[str] = frozenset()) -> Any:
 
 # Result keys that carry data or SQL, never shown as prose.
 RESULT_RAW = frozenset({"sql", "columns", "rows", "chart", "execution_status", "action",
-                        "session_id", "context_chips", "query_id"})
+                        "session_id", "context_chips", "query_id", "page"})
 
 
 def plain_result(result: dict) -> dict:

@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     # Guardrails (app/guardrails.py, docs/guardrails.md)
     bq_max_result_rows: int = 2000       # hard cap on rows any answer query returns
     guard_max_list_rows: int = 100       # raw-row lists (no aggregation) are cut to this
+    guard_max_paged_rows: int = 1000     # most rows reachable by paging one answer ("Next 100 rows")
     guard_max_message_chars: int = 1000  # longest message / reply accepted
 
     # LLM (any OpenAI-compatible endpoint). Leave OPENAI_BASE_URL empty for

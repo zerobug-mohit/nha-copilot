@@ -35,6 +35,8 @@ export interface ChatResponse {
   context_chips: Record<string, string>;
   /** Query-log id of this answer; the 👍/👎 refers to it. */
   query_id?: string;
+  /** A list cut at the guardrail cap: more rows can be loaded a page at a time. */
+  page?: { size: number; offset: number; has_more: boolean; max_rows: number; limit_reached?: boolean };
 }
 
 export async function login(username: string, password: string): Promise<LoginResponse> {
@@ -93,6 +95,25 @@ export async function fetchWeeklyReport(
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error(`Report failed (${res.status}): ${await res.text()}`);
+  return res.json();
+}
+
+/** The next page of a list answer cut at the guardrail cap ("Next 100 rows"). */
+export interface PageResult {
+  rows: Record<string, unknown>[];
+  columns: string[];
+  offset: number;
+  has_more: boolean;
+  limit_reached: boolean;
+}
+
+export async function fetchPage(token: string, queryId: string, offset: number): Promise<PageResult> {
+  const res = await fetch(url("/chat/page"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ query_id: queryId, offset }),
+  });
+  if (!res.ok) throw new Error(`Could not load more rows (${res.status})`);
   return res.json();
 }
 

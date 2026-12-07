@@ -50,6 +50,7 @@ export default function MessageBubble({
   onFeedback,
   role = "viewer",
   token,
+  onMoreRows,
   isEditing = false,
   editingText = "",
   onStartEdit,
@@ -68,6 +69,8 @@ export default function MessageBubble({
   role?: string;
   /** For the headline tile's after-the-answer comparison. */
   token?: string;
+  /** Load the next page of a list cut at the guardrail cap; resolves when appended. */
+  onMoreRows?: (queryId: string, offset: number) => Promise<void>;
   isEditing?: boolean;
   editingText?: string;
   onStartEdit?: (index: number) => void;
@@ -77,6 +80,9 @@ export default function MessageBubble({
 }) {
   const isUser = msg.sender === "user";
   const data = msg.data;
+  // Rows shown in the table; "Next 100 rows" reveals loaded rows, then loads more (guardrail G3).
+  const [shown, setShown] = useState(100);
+  const [moreState, setMoreState] = useState<"idle" | "loading" | "error">("idle");
 
   if (isUser) {
     // Inline edit mode
@@ -243,27 +249,58 @@ export default function MessageBubble({
           <ChartView spec={data.chart} rows={data.rows} columns={data.columns} query={query} />
         ) : (
           data?.columns && data.rows && data.rows.length > 0 && (
-            <ResultTable columns={data.columns} rows={data.rows} query={query} />
+            <ResultTable columns={data.columns} rows={data.rows} query={query} shown={shown}
+              moreOnServer={!!data.page?.has_more} />
           )
         )}
-        {action === "answer" && onQuickReply && (() => {
-          const next = followUps(query, data?.columns ?? [], data?.rows ?? [], role, data?.context_chips ?? {});
-          return next.length > 0 ? (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-ink-faint">Next:</span>
-              {next.map((f) => (
-                <button
-                  key={f.label}
-                  type="button"
-                  title={f.question}
-                  onClick={() => onQuickReply(f.question)}
-                  className="rounded-full border border-line-strong bg-surface px-3 py-1 text-[12.5px] font-medium text-ink-muted transition hover:border-brand hover:text-brand"
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          ) : null;
+        {action === "answer" && (() => {
+          const next = onQuickReply ? followUps(query, data?.columns ?? [], data?.rows ?? [], role, data?.context_chips ?? {}) : [];
+          // "Next 100 rows": first the rows already loaded, then a page from the server (never past its ceiling).
+          const rowsLoaded = data?.rows?.length ?? 0;
+          const step = data?.page?.size ?? 100;
+          const localMore = rowsLoaded > shown;
+          const serverMore = !!(data?.page?.has_more && data.query_id && onMoreRows);
+          const showMore = localMore || serverMore;
+          const more = async () => {
+            if (localMore) return setShown((n) => n + step);
+            setMoreState("loading");
+            try {
+              await onMoreRows!(data!.query_id as string, rowsLoaded);
+              setShown((n) => n + step);
+              setMoreState("idle");
+            } catch {
+              setMoreState("error");
+            }
+          };
+          const pill = "rounded-full border border-line-strong bg-surface px-3 py-1 text-[12.5px] font-medium text-ink-muted transition hover:border-brand hover:text-brand disabled:opacity-50";
+          return (
+            <>
+              {(next.length > 0 || showMore) && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-ink-faint">Next:</span>
+                  {showMore && (
+                    <button type="button" onClick={more} disabled={moreState === "loading"} className={pill}>
+                      {moreState === "loading" ? "Loading…" : `Next ${step} rows`}
+                    </button>
+                  )}
+                  {next.map((f) => (
+                    <button key={f.label} type="button" title={f.question} onClick={() => onQuickReply!(f.question)} className={pill}>
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {moreState === "error" && (
+                <p className="mt-1.5 text-[12px] text-warn">Couldn't load more rows. Please try again.</p>
+              )}
+              {data?.page?.limit_reached && !localMore && (
+                <p className="mt-1.5 text-[12px] text-ink-muted">
+                  This list stops at {data.page.max_rows.toLocaleString("en-IN")} rows, to keep bulk data out of the
+                  tool. Narrow the question (for example to one district) to see others.
+                </p>
+              )}
+            </>
+          );
         })()}
         {data?.sql && <SqlViewer sql={data.sql} />}
         {action === "answer" && data?.query_id && onFeedback && (
