@@ -1,4 +1,3 @@
-import { useUnits } from "../lib/units";
 import { exportToExcel } from "../lib/exportExcel";
 import { pretty } from "../lib/chartEngine";
 import { columnTotals, formatTotal, fmtNum } from "../lib/totals";
@@ -12,7 +11,6 @@ export default function ResultTable({
   rows: Record<string, unknown>[];
   query?: string;
 }) {
-  useUnits(); // re-render when the number style changes (lib/units.ts)
   if (!rows || rows.length === 0) return null;
   const totals = columnTotals(columns, rows);
   const showTotals = rows.length > 1 && Object.values(totals).some((v) => v !== null);
