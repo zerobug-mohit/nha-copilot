@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     google_credentials_json: str = ""
     google_application_credentials: str = ""
     bq_max_bytes_billed: int = 2_147_483_648  # 2 GB
+    # Guardrails (app/guardrails.py, docs/guardrails.md)
+    bq_max_result_rows: int = 2000       # hard cap on rows any answer query returns
+    guard_max_list_rows: int = 100       # raw-row lists (no aggregation) are cut to this
+    guard_max_message_chars: int = 1000  # longest message / reply accepted
 
     # LLM (any OpenAI-compatible endpoint). Leave OPENAI_BASE_URL empty for
     # OpenAI itself; point it at vLLM / LM Studio / Ollama to run an open model,

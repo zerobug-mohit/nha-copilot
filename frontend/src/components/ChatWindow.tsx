@@ -137,7 +137,20 @@ export default function ChatWindow({
             break;
           case "error":
             finished = true;
-            fail(e.data.message);
+            if (e.data.guard && body.resume) {
+              // A reply refused by a guardrail: the question or card is still waiting — say why, keep it open.
+              patchTurn(
+                id,
+                (t) => ({
+                  status: t.pauses.length ? "paused" : "error",
+                  // reopen the card that was just answered, so the user can reply again
+                  pauses: t.pauses.map((p, i) => (i === t.pauses.length - 1 ? { ...p, answered: undefined } : p)),
+                }),
+                { text: e.data.message }
+              );
+            } else {
+              fail(e.data.message);
+            }
             break;
         }
       });
@@ -182,7 +195,7 @@ export default function ChatWindow({
     patchTurn(msg.id, (t) => ({
       status: "running",
       pauses: t.pauses.map((p) => (p.answered === undefined ? { ...p, answered: summary } : p)),
-    }));
+    }), { text: "" }); // clears an earlier guardrail note
     runStream(msg.id, { resume });
   }
 
@@ -330,6 +343,7 @@ export default function ChatWindow({
             className="flex-1 rounded-full border border-line-strong bg-surface px-4 py-2.5 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20"
             placeholder={listening ? "Listening… speak now" : "Ask in English, हिंदी, or Hinglish — type or use the mic"}
             value={input}
+            maxLength={1000}
             onChange={(e) => setInput(e.target.value)}
           />
           <button

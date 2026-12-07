@@ -48,8 +48,18 @@ app.include_router(report_router)
 app.include_router(explorer_router)
 
 
+_DEFAULT_JWT_SECRET = "change-me-to-a-long-random-string"
+
+
 @app.on_event("startup")
 def _startup() -> None:
+    # Guardrail G12: with real users configured (production), never sign logins
+    # with the public default secret or a short one.
+    s = get_settings()
+    if s.app_users.strip() and (s.jwt_secret == _DEFAULT_JWT_SECRET or len(s.jwt_secret) < 32):
+        raise RuntimeError("JWT_SECRET must be set to a random string of 32+ characters when APP_USERS is set.")
+    if s.jwt_secret == _DEFAULT_JWT_SECRET:
+        logger.warning("guardrails: JWT_SECRET is the default; fine for local testing only.")
     init_db()
     # Warm the semantic layer so the first query isn't slow / doesn't fail late.
     try:

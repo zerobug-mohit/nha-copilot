@@ -1,4 +1,6 @@
 """Chat endpoints: the main turn handler and session history."""
+import logging
+
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel
 
@@ -6,8 +8,10 @@ from app.auth.jwt import CurrentUser, get_current_user
 from app.chat.session import get_session_store
 from app.nl_to_sql.pipeline import run_turn
 from app.query_log.logger import log_query
+from app.guardrails import check_input
 from app.rate_limit import limiter
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
@@ -40,6 +44,13 @@ def chat_message(
 ):
     store = get_session_store()
     session = store.get_or_create(body.session_id, user.username, user.role)
+
+    # Guardrails (app/guardrails.py) apply to this older endpoint too.
+    hit = check_input(body.message)
+    if hit is not None:
+        logger.warning("guardrails: %s (%s) blocked a message from %s (%s)", hit.rule, hit.reason,
+                       user.username, user.role)
+        return ChatResponse(session_id=session.session_id, action="out_of_scope", message=hit.message)
 
     result = run_turn(
         question=body.message,

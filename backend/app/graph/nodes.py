@@ -43,6 +43,7 @@ from app.nl_to_sql.pipeline import (
     resolve_entities,
 )
 from app.nl_to_sql.prompt_builder import _is_devanagari
+from app import guardrails
 from app.sql_safety.rbac_filter import check_rbac
 from app.sql_safety.validator import validate_sql
 
@@ -181,6 +182,22 @@ def _confirm_needed(state: GraphState) -> bool:
 # --------------------------------------------------------------------------- #
 # nodes
 # --------------------------------------------------------------------------- #
+def guard(state: GraphState) -> dict:
+    """Guardrails on the message, before any model sees it (app/guardrails.py).
+    A blocked message ends the turn with a fixed reply; nothing reaches the
+    model or BigQuery."""
+    hit = guardrails.check_input(state.get("question"))
+    if hit is None:
+        return {"guard": None}
+    logger.warning("guardrails: %s (%s) blocked a message from %s (%s): %.120r", hit.rule, hit.reason,
+                   state.get("username"), state.get("role"), state.get("question"))
+    return {"guard": hit.rule, "intent": "out_of_scope", "message": hit.message, "examples": []}
+
+
+def route_after_guard(state: GraphState) -> str:
+    return "finish" if state.get("guard") else "resolve"
+
+
 def resolve(state: GraphState) -> dict:
     """Deterministic geography/period resolution (semantic layer)."""
     return {"resolved": resolve_entities(state["question"], today=_today(state))}
@@ -330,6 +347,13 @@ def understand(state: GraphState) -> dict:
          "A few details need clarifying", "done", detail=detail)
     message = re.sub(r"^\s*(out_of_scope|chat|data|message)\s*:\s*", "", str(out.get("message") or ""),
                      flags=re.IGNORECASE).strip()
+    # Guardrail G7: conversation stays on the tool and its data.
+    # (also an out-of-scope reply to an off-topic message: the reply is ours, not the model's)
+    if intent in ("chat", "out_of_scope") and not guardrails.on_topic_chat(question):
+        logger.info("guardrails: G7 off-topic %s redirected", intent)
+        message, out["examples"] = guardrails.OFF_TOPIC_MESSAGE, []
+    elif intent in ("chat", "out_of_scope") and len(message) > 700:
+        message = message[:700].rsplit(" ", 1)[0] + "…"
     return {
         "intent": intent,
         "message": message,
@@ -827,10 +851,17 @@ def check_sql(state: GraphState) -> dict:
     clar = " ".join(c.get("answer", "") for c in state.get("clarifications") or [])
     fixed, notes = (sql_fix.autofix(sql, get_bigquery_client(), state.get("question", "") + " " + clar)
                     if sql and sql.isascii() else (sql, []))
-    if not notes:
-        return _check_sql(state, sql)
-    logger.info("sql auto-fixed: %s", "; ".join(notes))
-    return {"sql": fixed, **_check_sql(state, fixed)}
+    if notes:
+        logger.info("sql auto-fixed: %s", "; ".join(notes))
+    # Guardrail G3: a list of raw rows (no aggregation) is cut to a short list.
+    capped, cap = guardrails.cap_rows(fixed) if fixed and fixed.isascii() else (fixed, None)
+    if cap:
+        logger.info("guardrails: raw-row list capped at %d rows", cap)
+    out = _check_sql(state, capped)
+    if cap and out.get("error_kind") is None:
+        out["caveats"] = list(out.get("caveats") or []) + [
+            f"Lists of individual entries are limited to {cap} rows, so only the first {cap} are shown."]
+    return {"sql": capped, **out} if (notes or cap) else out
 
 
 def _check_sql(state: GraphState, sql: str) -> dict:
@@ -930,7 +961,7 @@ def _check_sql(state: GraphState, sql: str) -> dict:
 def run_query(state: GraphState) -> dict:
     step_id = _sid(state, f"run-{state.get('attempts', 1)}")
     emit(step_id, "Running the query on BigQuery", "running")
-    res = get_bigquery_client().run_select(state["sql"])
+    res = get_bigquery_client().run_select(state["sql"], max_rows=get_settings().bq_max_result_rows)
     if not res.ok:
         emit(step_id, "Running the query on BigQuery", "error", detail="Execution error — fixing it")
         return {"sql_error": res.error, "error_kind": "repairable"}
@@ -964,7 +995,12 @@ def run_query(state: GraphState) -> dict:
         emit(step_id, "Ran the query", "error", detail="The result doesn't add up — re-checking the query")
         return {"sql_error": implausible, "error_kind": "repairable"}
     emit(step_id, "Ran the query", "done", detail=f"{len(rows)} row{'s' if len(rows) != 1 else ''}")
-    return {"columns": res.columns, "rows": rows, "sql_error": None, "error_kind": None, "empty_doubt": False}
+    out = {"columns": res.columns, "rows": rows, "sql_error": None, "error_kind": None, "empty_doubt": False}
+    if res.truncated:  # guardrail G3: no answer carries more than bq_max_result_rows rows
+        logger.info("guardrails: result cut to %d rows", len(rows))
+        out["caveats"] = list(state.get("caveats") or []) + [
+            f"The result had more rows than can be shown; only the first {len(rows)} are included."]
+    return out
 
 
 def analyze(state: GraphState) -> dict:

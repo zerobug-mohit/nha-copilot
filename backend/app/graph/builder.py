@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 def build_graph() -> StateGraph:
     g = StateGraph(GraphState)
+    g.add_node("guard", nodes.guard)
     g.add_node("resolve", nodes.resolve)
     g.add_node("understand", nodes.understand)
     g.add_node("ground", nodes.ground)
@@ -61,7 +62,8 @@ def build_graph() -> StateGraph:
     g.add_node("analyze", nodes.analyze)
     g.add_node("finish", nodes.finish)
 
-    g.add_edge(START, "resolve")
+    g.add_edge(START, "guard")  # guardrails first: a blocked message goes straight to finish
+    g.add_conditional_edges("guard", nodes.route_after_guard, ["resolve", "finish"])
     g.add_edge("resolve", "ground")
     g.add_edge("ground", "understand")
     g.add_conditional_edges("understand", nodes.route_after_understand,
@@ -153,6 +155,11 @@ def stream_turn(*, username: str, role: str, session_id: str | None,
         if pending_interrupt(graph, config) is None:
             yield "error", {"message": "There is nothing waiting for an answer in this session."}
             return
+        hit = _guard_resume(resume)
+        if hit is not None:  # free text in a reply passes the same guardrails as a message
+            logger.warning("guardrails: %s (%s) blocked a reply from %s (%s)", hit.rule, hit.reason, username, role)
+            yield "error", {"message": hit.message, "guard": hit.rule}
+            return
         # Role always comes from the CURRENT token, not the stored state.
         inp: Any = Command(resume=resume, update={"role": role})
         scope = llm_cache.scope_for(thread_id) or llm_cache.new_turn(thread_id)
@@ -191,6 +198,25 @@ def stream_turn(*, username: str, role: str, session_id: str | None,
         result = graph.get_state(config).values.get("result") or {}
         llm_cache.finish_turn(thread_id, answered=result.get("action") == "answer")
         yield "result", plain_result(result)
+
+
+def _guard_resume(resume: Any):
+    """Guardrails on every free-text field of a reply (answers, note, correction)."""
+    from app import guardrails
+
+    texts: list[str] = []
+    if isinstance(resume, dict):
+        texts += [str(resume.get(k) or "") for k in ("note", "correction", "message", "answer")]
+        for a in resume.get("answers") or []:
+            if isinstance(a, dict):
+                texts.append(str(a.get("answer") or ""))
+    elif isinstance(resume, str):
+        texts.append(resume)
+    for t in texts:
+        hit = guardrails.check_input(t)
+        if hit is not None:
+            return hit
+    return None
 
 
 def _asked_before(graph, config, message: str) -> bool:

@@ -22,7 +22,7 @@ class FakeBQ:
     def __init__(self, determined=True):
         self.determined = determined
 
-    def run_select(self, sql):
+    def run_select(self, sql, max_rows=None):
         if "COUNT(DISTINCT CONCAT" in sql and "GROUP BY" in sql:  # determined-by probe
             return SimpleNamespace(ok=True, rows=[{"bad": 0 if self.determined else 5}])
         return SimpleNamespace(ok=True, rows=[{"n": 780, "d": 36}])  # 780 districts, 36 states
@@ -89,7 +89,7 @@ class ProbeBQ(FakeBQ):
         super().__init__()
         self.bad = bad
 
-    def run_select(self, sql):
+    def run_select(self, sql, max_rows=None):
         if "d__" in sql:
             return SimpleNamespace(ok=True, rows=[{"bad": self.bad}])
         return super().run_select(sql)

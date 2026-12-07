@@ -27,6 +27,7 @@ class GraphState(TypedDict, total=False):
     failures: list[dict[str, Any]]  # this turn's rejected queries: [{sql, error}]
     late_rounds: int  # questions asked AFTER confirmation (plan doubt, rescue)
     clarify_stage: str  # "early" (before confirm → re-ground) | "late" (→ re-plan)
+    guard: str | None  # guardrail rule that blocked the message (app/guardrails.py), else None
     intent: str  # data | chat | out_of_scope
     message: str
     examples: list[str]
@@ -57,6 +58,7 @@ class GraphState(TypedDict, total=False):
 
 
 TURN_DEFAULTS: dict[str, Any] = {
+    "guard": None,
     "failures": [],
     "late_rounds": 0,
     "clarify_stage": "early",

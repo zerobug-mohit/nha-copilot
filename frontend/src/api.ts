@@ -170,7 +170,7 @@ export type StreamEvent =
   | { event: "clarify"; data: ClarifyPayload }
   | { event: "confirm"; data: ConfirmPayload }
   | { event: "result"; data: StreamResult }
-  | { event: "error"; data: { message: string } }
+  | { event: "error"; data: { message: string; guard?: string } }
   | { event: "done"; data: Record<string, never> };
 
 /** Start a turn ({message}) or answer a pause ({resume}); calls onEvent per SSE event. */
