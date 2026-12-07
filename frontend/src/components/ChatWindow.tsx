@@ -354,8 +354,8 @@ export default function ChatWindow({
             Send
           </button>
         </form>
-        <p className="mt-1.5 text-center text-[10px] text-ink-faint">
-          Answers are generated from ABDM adoption data (prototype). Verify the SQL before acting on results.
+        <p className="mt-1.5 text-center text-[11px] text-ink-muted" role="note">
+          AI-generated responses may contain inaccuracies. Please verify the results before taking actions.
         </p>
       </footer>
         </div>
