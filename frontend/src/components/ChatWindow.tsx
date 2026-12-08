@@ -238,8 +238,9 @@ export default function ChatWindow({
     <div className="flex h-full flex-col">
       {/* Header */}
       <header className="border-b border-line bg-surface">
-        <div className="flex h-14 items-center gap-3 px-3.5 sm:h-16 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5">
+        {/* Wide screens: equal side columns keep the tabs on the window's centre line */}
+        <div className="flex h-14 items-center gap-3 px-3.5 sm:h-16 sm:px-6 lg:grid lg:grid-cols-[1fr_auto_1fr]">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5 lg:min-w-max lg:justify-self-start">
             <img src={nhaLogo} alt="National Health Authority" className="h-[26px] w-auto sm:h-[34px]" />
             <span className="h-6 w-px bg-line sm:h-8" aria-hidden />
             <img src={abdmLogo} alt="Ayushman Bharat Digital Mission" className="h-7 w-auto sm:h-9" />
@@ -252,8 +253,8 @@ export default function ChatWindow({
               </p>
             </div>
           </div>
-          <TabSwitch tab={tab} onChange={setTab} className="mx-auto hidden md:flex" />
-          <div className="ml-auto flex items-center gap-2.5 md:ml-0">
+          <TabSwitch tab={tab} onChange={setTab} className="mx-auto hidden md:flex lg:mx-0" />
+          <div className="ml-auto flex items-center gap-2.5 md:ml-0 lg:justify-self-end">
             <span className="hidden rounded-full bg-surface-alt px-3 py-1 text-[12.5px] text-ink-muted lg:inline">
               {username} · {ROLE_LABEL[role] ?? role}
             </span>
