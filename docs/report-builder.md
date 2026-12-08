@@ -1,0 +1,193 @@
+# Report Builder (experimental)
+
+Status: **in development on `feature/report-builder`**, not merged into main.
+It replaces the current Weekly report once it is proven.
+
+## What it is
+
+A section of the Co-Pilot where any official builds a professional report from
+ABDM data:
+
+- a **metric library** grouped by data category, plus **My metrics** (metrics
+  you built yourself);
+- a **document canvas**: drag metrics onto it (or tap **Add** on a phone),
+  reorder them, change each one's chart type and period;
+- every block on the doc shows the **number or breakdown, a chart, a plain
+  description of what the metric measures, and a short analysis** written from
+  the block's own computed facts;
+- **Build a metric**: describe a metric in plain words; it goes through the same
+  pipeline as the chat (understand, clarify, confirm, write and check SQL, run),
+  and once confirmed it is saved to My metrics and can be dragged onto any report;
+- **Fixed reports**: a Weekly / Monthly toggle with a date range. The metric set
+  is fixed; the charts, analysis and explainers follow the data;
+- **Export** the report as **Word (.docx)** and **PDF**, in a generic
+  professional format with the NHA and ABDM logos.
+
+## Decisions (from the brief)
+
+| Question | Decision |
+|---|---|
+| Report format | No NHA template exists yet: a generic professional format with the NHA and ABDM logos, a title page, contents, numbered sections, captions and a disclaimer. Replaceable later with an official template. |
+| Metric catalogue | No list exists: the catalogue below covers each data category's important aspects (volume, trend, geography, mix, quality). Adjust freely. |
+| Access | All roles. Role limits on data still apply per metric (a viewer gets national and state metrics; district and facility metrics need analyst / senior analyst). |
+| Export | Word and PDF must work, **offline**: generated on the server with pure-Python libraries (python-docx, ReportLab, Matplotlib); no browser, LibreOffice or internet needed. |
+| Model | At most Gemma 26B / 31B (local Gemma E4B in development). |
+| Branch | Separate feature branch until the feature is proven. |
+
+## Accuracy is the north star
+
+1. **Numbers never come from the model.** Catalogue metrics are vetted SQL
+   templates; custom metrics are SQL confirmed by the user through the chat
+   pipeline. The model never computes a figure.
+2. **Facts in code, words from the model.** For each block, code computes the
+   facts (total, previous-period value and change, rank, share of the top
+   items, peak and latest values of a trend). The model writes the analysis
+   around those facts only.
+3. **Number check.** Every number in a generated analysis must match a computed
+   fact (allowing for rounding and lakh/crore formatting). If not, the analysis
+   is regenerated once with the mismatch named; if it still fails, a plain
+   analysis written by code from the facts is used instead. A wrong number never
+   reaches the doc.
+4. **Descriptions from the catalogue, not the model.** Each catalogue metric has
+   a written explainer (what it counts, the source table in plain words,
+   caveats). Custom metrics carry the meaning the user confirmed.
+5. **Like-for-like comparisons only.** A previous-period comparison is shown
+   only when the data fully covers both periods for the metric's table (the
+   same rule as the chat's headline tile). Otherwise the block says the data
+   does not cover the earlier period.
+6. **Coverage notes.** Tables start on different dates (for example Scan &
+   Share and record linking start in April 2026; Scan & Pay goes back to 2024).
+   A block whose period is only partly covered says so.
+7. **Guardrails unchanged.** Every query passes the validator (read-only, only
+   ABDM tables, no SELECT *), the role check, and the row caps.
+8. **Tested definitions.** Every catalogue metric is tested on live data against
+   an independently written reference query (the chat evals' gold queries
+   where they exist).
+
+## Metric catalogue
+
+Period-aware metrics use the report's date range; snapshot metrics (bridge
+links, bridge status) are current state. Where a state filter is set, metrics
+are scoped to it. Trend metrics pick their grain from the range: daily up to
+31 days, weekly up to 120 days, monthly beyond.
+
+| Category | Metric | Measure (source) | Shape | Charts | Min role |
+|---|---|---|---|---|---|
+| ABHA | ABHA IDs created | `SUM(overall_count)` (ABHA table, `created_date`) | number + previous period | tile | viewer |
+| ABHA | ABHA creation trend | same, by day/week/month | trend | line, bar, area, table | viewer |
+| ABHA | ABHA IDs by state | same, by state | ranking | bar, pie, table | viewer |
+| ABHA | ABHA IDs by district (selected state) | same, by district | ranking | bar, table | analyst |
+| Facilities | Facilities verified | `COUNT(DISTINCT hfr_id)` (facility registry, `verified_date`) | number + previous period | tile | viewer |
+| Facilities | Facility verification trend | same, by period | trend | line, bar, table | viewer |
+| Facilities | Facilities by ownership | same, by ownership (Government / Private / Public-Private) | mix | pie, bar, table | viewer |
+| Facilities | Facilities by type | same, by `facility_type_name`, top 10 | ranking | bar, table | viewer |
+| Facilities | Facilities by state | same, by state | ranking | bar, table | viewer |
+| Professionals | Health professionals registered | `SUM(registered_count)` (HPR, `created_date`) | number + previous period | tile | viewer |
+| Professionals | Professional registration trend | same, by period | trend | line, bar, table | viewer |
+| Professionals | Professionals by type | same, by Doctor / Nurse / Pharmacist | mix | pie, bar, table | viewer |
+| Professionals | Professionals by state | same, by state | ranking | bar, table | viewer |
+| Record linking | Health records linked | `SUM(record_linked_count)` (linking, `created_date`) | number + previous period | tile | viewer |
+| Record linking | Record linking trend | same, by period | trend | line, bar, table | viewer |
+| Record linking | Records by document type | `SUM(<type>_count)` for the 8 document types | mix | bar, pie, table | viewer |
+| Record linking | Records linked by state | same, by state | ranking | bar, table | viewer |
+| Record linking | Top bridges by records linked | same, by bridge (`partner_name`), top 10 | ranking | bar, table | viewer |
+| Facility–bridge links | Active facility–bridge links | `COUNTIF(active = 't')` (linked facilities) | number (current) | tile | viewer |
+| Facility–bridge links | Top bridges by active links | same, by bridge, top 10 | ranking | bar, table | viewer |
+| Scan & Share | Scan & Share transactions | `SUM(counts)` (Scan & Share, `date_created`) | number + previous period | tile | viewer |
+| Scan & Share | Scan & Share trend | same, by period | trend | line, bar, area, table | viewer |
+| Scan & Share | Scan & Share by state | same, by state | ranking | bar, pie, table | viewer |
+| Scan & Share | Scan & Share by ownership | same, by facility ownership | mix | pie, bar, table | viewer |
+| Scan & Share | Top facilities by Scan & Share | same, by facility, top 10 | ranking | bar, table | senior analyst |
+| Scan & Pay | Scan & Pay transactions | `SUM(facility_count)` (Scan & Pay, `date_created`) | number + previous period | tile | viewer |
+| Scan & Pay | Scan & Pay amount | `SUM(payment_amount)` | number + previous period | tile | viewer |
+| Scan & Pay | Scan & Pay success rate | successful / all transactions (by `facility_count`) | number + previous period | tile | viewer |
+| Scan & Pay | Scan & Pay by payment status | transactions and amount by status | mix | bar, pie, table | viewer |
+| Scan & Pay | Scan & Pay trend | transactions by period | trend | line, bar, table | viewer |
+| Scan & Pay | Scan & Pay by service type | transactions by `service_type`, top 10 | ranking | bar, table | viewer |
+| Bridges | Bridges by status | count by status (Active / Deactivated / Consumer) | mix (current) | pie, bar, table | viewer |
+
+### Fixed reports (Weekly / Monthly)
+
+Same metric set for both; the period is the selected week or month, compared
+with the one before it.
+
+1. ABHA IDs created, with the trend and the top states
+2. Facilities verified, with the ownership mix
+3. Health professionals registered, with the type mix
+4. Health records linked, with the document-type mix
+5. Scan & Share transactions, with the top states
+6. Scan & Pay transactions, amount and success rate, with the status mix
+7. Active facility–bridge links, with the top bridges
+
+Plus an executive summary written from the facts of all blocks.
+
+## Architecture
+
+```
+Frontend (Report Builder tab)
+  Metric library  |  Document canvas (blocks)  |  Inspector (chart, period)
+        │ drag / Add            │ edit                 │
+        ▼                       ▼                      ▼
+Backend /reports/*
+  catalogue.py   metric definitions (SQL templates, explainers, roles, charts)
+  compute.py     run a block: build SQL → validator + role check → BigQuery → facts
+  facts.py       code-computed facts (totals, change, rank, share, peak)
+  narrate.py     one model call per block (+ one summary) and the number check
+  store.py       saved reports and custom metrics (SQLite)
+  export.py      Word (python-docx) and PDF (ReportLab), charts by Matplotlib
+  fixed.py       weekly / monthly report specs
+  router.py      API
+Build a metric → the existing chat graph (run in the builder's drawer), then
+  POST /reports/metrics to save the confirmed SQL + meaning
+```
+
+A report is a list of block specs (`{metric, chart, params}`). The server always
+computes the numbers; exports recompute from the specs, so a downloaded doc
+always reflects the data, never stale numbers from the browser.
+
+### API (planned)
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /reports/catalogue` | Metrics the user's role can use, by category |
+| `POST /reports/block` | Compute one block (data + facts + analysis) |
+| `POST /reports/summary` | Executive summary from the blocks' facts |
+| `GET/POST/DELETE /reports/metrics` | The user's saved custom metrics |
+| `GET/POST/DELETE /reports/saved` | The user's saved reports |
+| `POST /reports/fixed` | Build the weekly / monthly report |
+| `POST /reports/export` | Word or PDF of a report spec |
+
+## Load: model calls and queries
+
+| Action | Model calls | BigQuery queries |
+|---|---|---|
+| Add a catalogue metric | 1 (its analysis; cached while data is unchanged) | 1–2 (value + previous period) |
+| Change chart type | 0 | 0 |
+| Change the report period / state | 1 per block analysis refreshed | 1–2 per block |
+| Build a custom metric | ~6–8 (a chat question), up to ~10 with retries | 2–4 |
+| Reuse a saved custom metric | 0 if the period can be moved like-for-like, else a re-run | 1 |
+| Executive summary | 1 | 0 |
+| Fixed weekly / monthly report | ~8 (7 blocks + summary) | ~15–20 |
+| Export Word / PDF | 0 (uses cached analyses) | 1–2 per block (recompute) |
+
+Analyses are cached by the block's facts, so reopening or exporting a report
+does not call the model again. On a GPU server (vLLM) several block analyses
+run at once; on a laptop they run one after another.
+
+## Phases
+
+1. **Builder core:** catalogue, block compute + facts + analysis with the number
+   check, canvas with drag and drop and chart switching, Word and PDF export,
+   fixed weekly / monthly reports. Weekly report button removed.
+2. **Build a metric:** chat drawer in the builder, saving custom metrics,
+   reusing them on any report.
+3. **Polish:** saved reports, sharing, report templates.
+
+## Testing
+
+- Every catalogue metric: SQL passes the validator and role check; live value
+  equals an independent reference query.
+- Facts: unit tests (change, share, rank, coverage).
+- Number check: unit tests with right and wrong analyses.
+- Export: Word and PDF files open and contain every block.
+- Chat accuracy evals re-run before any merge (the builder reuses the pipeline).
