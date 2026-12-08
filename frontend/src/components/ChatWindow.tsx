@@ -3,6 +3,7 @@ import {
   fetchPage,
   fetchPlaces,
   NO_PLACES,
+  saveMetric,
   sendFeedback,
   streamChat,
   type Places,
@@ -301,7 +302,7 @@ export default function ChatWindow({
 
       {tab === "reports" ? (
         <div className="min-h-0 flex-1">
-          <ReportBuilder token={token} username={username} />
+          <ReportBuilder token={token} username={username} onBuildMetric={() => setTab("chat")} />
         </div>
       ) : tab === "explorer" ? (
         <div className="flex-1 overflow-y-auto">
@@ -360,6 +361,10 @@ export default function ChatWindow({
             role={role}
             token={token}
             onMoreRows={(queryId, offset) => loadMoreRows(i, queryId, offset)}
+            onSaveMetric={async (queryId, name, description, meaning) => {
+              await saveMetric(token, { query_id: queryId, name, description, meaning });
+            }}
+            onOpenReports={() => setTab("reports")}
             onClarify={answerPause}
             onConfirm={answerPause}
           />

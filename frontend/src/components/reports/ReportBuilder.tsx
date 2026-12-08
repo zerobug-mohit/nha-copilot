@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  exportReport, fetchFixedReport, fetchReportAnalysis, fetchReportBlock, fetchReportCatalogue, fetchReportSummary,
+  deleteMetric, deleteSavedReport, exportReport, fetchFixedReport, fetchReportAnalysis, fetchReportBlock,
+  fetchReportCatalogue, fetchReportSummary, getSavedReport, listSavedReports, saveReportSpec,
   type BlockSpec, type MetricMeta, type ReportCatalogue,
 } from "../../api";
 import abdmLogo from "../../assets/logos/abdm.png";
@@ -11,7 +12,11 @@ import ReportBlock, { type BlockState } from "./ReportBlock";
 
 type Mode = "custom" | "weekly" | "monthly";
 interface Item { key: string; metric: string; chart: string }
-interface Saved { title: string; mode: Mode; start: string; end: string; state: number | null; custom: Item[] }
+interface Saved { title: string; mode: Mode; start: string; end: string; state: number | null; custom: Item[]; savedId?: number | null; savedSig?: string }
+interface SavedRow { id: number; title: string; updated: number }
+/** What a saved report keeps: a change to any of it means "not saved" again. */
+const specSig = (title: string, start: string, end: string, state: number | null, items: { metric: string; chart: string }[]) =>
+  JSON.stringify([title, start, end, state, items.map((i) => [i.metric, i.chart])]);
 interface Summary { status: "idle" | "loading" | "ready" | "error"; summary?: string; highlights?: string[] }
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -31,7 +36,9 @@ function monthRange(ym: string): [string, string] {
 }
 
 /** Report Builder (experimental): build a report from catalogue metrics, or open the fixed weekly / monthly one. */
-export default function ReportBuilder({ token, username }: { token: string; username: string }) {
+export default function ReportBuilder({ token, username, onBuildMetric }: {
+  token: string; username: string; onBuildMetric?: () => void;
+}) {
   const storeKey = `nha.report.${username}`;
   const [cat, setCat] = useState<ReportCatalogue | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -48,11 +55,21 @@ export default function ReportBuilder({ token, username }: { token: string; user
   const [exportError, setExportError] = useState("");
   const [showLibrary, setShowLibrary] = useState(false);
   const [dropAt, setDropAt] = useState<number | null>(null);
+  // Saved reports (the spec only: numbers are always recomputed)
+  const [savedId, setSavedId] = useState<number | null>(null);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "error">("idle");
+  const [savedSig, setSavedSig] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [menu, setMenu] = useState(false);
+  const [savedList, setSavedList] = useState<SavedRow[] | null>(null);
+  const [confirmDel, setConfirmDel] = useState<number | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const items = mode === "custom" ? custom : fixed;
   const setItems = mode === "custom" ? setCustom : setFixed;
   const metaById = useMemo(() => {
     const m: Record<string, MetricMeta> = {};
     cat?.categories.forEach((c) => c.metrics.forEach((x) => (m[x.id] = x)));
+    cat?.my_metrics?.forEach((x) => (m[x.id] = x));
     return m;
   }, [cat]);
 
@@ -67,6 +84,8 @@ export default function ReportBuilder({ token, username }: { token: string; user
       setEnd(saved?.end ?? c.default_period.end);
       setStateCode(saved?.state ?? null);
       setCustom(saved?.custom ?? []);
+      setSavedId(saved?.savedId ?? null);
+      setSavedSig(saved?.savedSig ?? "");
       if (saved?.mode && saved.mode !== "custom") void openFixed(saved.mode, saved.start, saved.end, c);
     }).catch((e) => setLoadError(String(e.message || e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -74,9 +93,17 @@ export default function ReportBuilder({ token, username }: { token: string; user
 
   useEffect(() => {
     if (!cat || !start) return;
-    const s: Saved = { title, mode, start, end, state: stateCode, custom };
+    const s: Saved = { title, mode, start, end, state: stateCode, custom, savedId, savedSig };
     localStorage.setItem(storeKey, JSON.stringify(s));
-  }, [cat, title, mode, start, end, stateCode, custom, storeKey]);
+  }, [cat, title, mode, start, end, stateCode, custom, storeKey, savedId, savedSig]);
+
+  // close the My reports menu on an outside click
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: MouseEvent) => { if (!menuRef.current?.contains(e.target as Node)) { setMenu(false); setConfirmDel(null); } };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [menu]);
 
   // ---- compute blocks; analyses one at a time (the local model takes one request at a time) ------
   const sig = (it: Item) => `${it.metric}|${start}|${end}|${stateCode ?? ""}`;
@@ -171,6 +198,71 @@ export default function ReportBuilder({ token, username }: { token: string; user
     else void openFixed(m);
   }
 
+  // ---- my metrics and saved reports ------------------------------------------------------------
+  async function removeMetric(id: string) {
+    await deleteMetric(token, id).catch(() => undefined);
+    setCat((c) => (c ? { ...c, my_metrics: c.my_metrics.filter((m) => m.id !== id) } : c));
+    items.filter((it) => it.metric === id).forEach((it) => load(it)); // its blocks now say it was deleted
+  }
+  async function saveReport() {
+    setSaveState("saving");
+    setSaveError("");
+    try {
+      const r = await saveReportSpec(token, {
+        id: savedId, title, start, end, state_code: stateCode,
+        blocks: custom.map((it) => ({ metric: it.metric, chart: it.chart })),
+      });
+      setSavedId(r.id);
+      setSavedSig(specSig(title, start, end, stateCode, custom));
+      setSaveState("idle");
+      setSavedList(null);
+    } catch (e: any) {
+      setSaveError(String(e.message || e));
+      setSaveState("error");
+    }
+  }
+  async function openMenu() {
+    setMenu((m) => !m);
+    setConfirmDel(null);
+    try { setSavedList((await listSavedReports(token)).reports); } catch { setSavedList([]); }
+  }
+  async function openSaved(id: number) {
+    setMenu(false);
+    try {
+      const r = await getSavedReport(token, id);
+      setMode("custom");
+      setTitle(r.spec.title);
+      setStart(r.spec.start);
+      setEnd(r.spec.end);
+      setStateCode(r.spec.state_code ?? null);
+      const its = r.spec.blocks.map((b) => ({ key: newKey(), metric: b.metric, chart: b.chart ?? metaById[b.metric]?.charts[0] ?? "table" }));
+      setCustom(its);
+      setSavedId(r.id);
+      setSavedSig(specSig(r.spec.title, r.spec.start, r.spec.end, r.spec.state_code ?? null, its));
+      setSummary({ status: "idle" });
+      setSaveState("idle");
+    } catch (e: any) {
+      setSaveError(String(e.message || e));
+      setSaveState("error");
+    }
+  }
+  async function removeSaved(id: number) {
+    setConfirmDel(null);
+    await deleteSavedReport(token, id).catch(() => undefined);
+    setSavedList((xs) => (xs ?? []).filter((x) => x.id !== id));
+    if (savedId === id) setSavedId(null);
+  }
+  function newReport() {
+    setMenu(false);
+    setMode("custom");
+    setTitle("ABDM Report");
+    setCustom([]);
+    setSavedId(null);
+    setSavedSig("");
+    setSummary({ status: "idle" });
+    setSaveState("idle");
+  }
+
   async function doExport(fmt: "pdf" | "docx") {
     setExporting(fmt);
     setExportError("");
@@ -209,7 +301,8 @@ export default function ReportBuilder({ token, username }: { token: string; user
               Done
             </button>
           )}
-          <MetricLibrary catalogue={cat} inReport={inReport} onAdd={(id) => add(id)} />
+          <MetricLibrary catalogue={cat} inReport={inReport} onAdd={(id) => add(id)}
+            onDeleteMetric={removeMetric} onBuildMetric={onBuildMetric} />
         </aside>
       )}
 
@@ -253,6 +346,54 @@ export default function ReportBuilder({ token, username }: { token: string; user
                 + Metrics
               </button>
             )}
+            <div className="relative" ref={menuRef}>
+              <button type="button" onClick={openMenu} aria-expanded={menu} aria-haspopup="menu"
+                className="flex items-center gap-1 rounded-lg border border-line-strong px-3 py-1.5 text-[13px] font-medium text-ink-muted transition hover:border-brand hover:text-brand">
+                My reports
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" aria-hidden><path d="M6 9l6 6 6-6" /></svg>
+              </button>
+              {menu && (
+                <div role="menu" className="absolute right-0 top-full z-20 mt-1 w-72 rounded-xl border border-line bg-surface p-1.5 shadow-pop">
+                  <button type="button" role="menuitem" onClick={newReport}
+                    className="w-full rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-brand hover:bg-surface-alt">
+                    + New blank report
+                  </button>
+                  <div className="my-1 h-px bg-line" />
+                  {savedList === null && <p className="px-2.5 py-2 text-[12.5px] text-ink-faint">Loading…</p>}
+                  {savedList?.length === 0 && <p className="px-2.5 py-2 text-[12.5px] text-ink-faint">No saved reports yet. Build one, then choose Save.</p>}
+                  <ul className="max-h-72 overflow-y-auto">
+                    {savedList?.map((r) => (
+                      <li key={r.id} className="group flex items-center gap-1 rounded-lg hover:bg-surface-alt">
+                        <button type="button" role="menuitem" onClick={() => openSaved(r.id)} className="min-w-0 flex-1 px-2.5 py-1.5 text-left">
+                          <span className="block truncate text-[13px] text-ink">{r.title}{r.id === savedId ? " (open)" : ""}</span>
+                          <span className="block text-[11.5px] text-ink-faint">
+                            Saved {new Date(r.updated * 1000).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}
+                          </span>
+                        </button>
+                        {confirmDel === r.id ? (
+                          <span className="flex shrink-0 items-center gap-1 pr-1 text-[11.5px]">
+                            <button type="button" onClick={() => removeSaved(r.id)} className="rounded px-1.5 py-0.5 font-medium text-danger hover:bg-surface">Delete</button>
+                            <button type="button" onClick={() => setConfirmDel(null)} className="rounded px-1.5 py-0.5 text-ink-muted hover:bg-surface">Keep</button>
+                          </span>
+                        ) : (
+                          <button type="button" onClick={() => setConfirmDel(r.id)} aria-label={`Delete ${r.title}`}
+                            className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint opacity-60 hover:bg-surface hover:text-danger group-hover:opacity-100">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+            {mode === "custom" && (
+              <button type="button" onClick={saveReport} disabled={!custom.length || saveState === "saving"}
+                title={savedId ? "Save changes to this report" : "Save this report to My reports"}
+                className="rounded-lg border border-line-strong px-3 py-1.5 text-[13px] font-medium text-ink-muted transition hover:border-brand hover:text-brand disabled:opacity-40">
+                {saveState === "saving" ? "Saving…" : savedSig === specSig(title, start, end, stateCode, custom) ? "Saved" : "Save"}
+              </button>
+            )}
             <button type="button" disabled={!items.length || !!exporting} onClick={() => doExport("docx")}
               className="rounded-lg border border-line-strong px-3 py-1.5 text-[13px] font-medium text-ink-muted transition hover:border-brand hover:text-brand disabled:opacity-40">
               {exporting === "docx" ? "Preparing…" : "Export Word"}
@@ -263,6 +404,7 @@ export default function ReportBuilder({ token, username }: { token: string; user
             </button>
           </div>
           {exportError && <p className="w-full text-[12.5px] text-danger">{exportError}</p>}
+          {saveState === "error" && <p className="w-full text-[12.5px] text-danger">{saveError || "Could not save the report."}</p>}
         </div>
 
         {/* The document */}
@@ -318,8 +460,10 @@ export default function ReportBuilder({ token, username }: { token: string; user
                 <div key={it.key} onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setDropAt(i); }}
                   onDrop={(e) => { e.stopPropagation(); onDrop(e, i); }}>
                   {dropAt === i && <div className="mb-3 h-1 rounded-full bg-brand/60" aria-hidden />}
-                  <ReportBlock index={i} total={items.length} title={metaById[it.metric]?.title ?? it.metric} chart={it.chart}
-                    charts={metaById[it.metric]?.charts ?? [it.chart]} state={states[it.key] ?? { status: "loading" }}
+                  <ReportBlock index={i} total={items.length} chart={it.chart}
+                    title={metaById[it.metric]?.title ?? states[it.key]?.data?.metric.title ?? it.metric}
+                    charts={states[it.key]?.data?.metric.charts ?? metaById[it.metric]?.charts ?? [it.chart]}
+                    state={states[it.key] ?? { status: "loading" }}
                     onChart={(c) => setItems((xs) => xs.map((x) => (x.key === it.key ? { ...x, chart: c } : x)))}
                     onMove={(d) => move(i, i + d)}
                     onRemove={() => mode === "custom" && setCustom((xs) => xs.filter((x) => x.key !== it.key))}

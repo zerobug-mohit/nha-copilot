@@ -56,3 +56,12 @@ export function newKey(): string {
 export const CHART_LABEL: Record<string, string> = {
   tile: "Figure", bar: "Bar", line: "Line", area: "Area", pie: "Pie", table: "Table",
 };
+
+/** A metric name from the confirmed restatement ("You want to know the total number of …" → "Total number of …"). */
+export function metricName(s: string): string {
+  let t = (s || "").trim()
+    .replace(/^(you|the user)\s+(want|wants|would like|are asking|asked|is asking)\s+(to\s+(know|see|find|get|understand)\s+)?((about|for)\s+)?/i, "")
+    .replace(/^the\s+/i, "")
+    .replace(/[?.!\s]+$/, "");
+  return t ? t[0].toUpperCase() + t.slice(1) : t;
+}

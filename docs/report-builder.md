@@ -1,9 +1,10 @@
 # Report Builder (experimental)
 
-Status: **Phase 1 built on `feature/report-builder`** (not merged into main):
+Status: **Phases 1–3 built on `feature/report-builder`** (not merged into main):
 catalogue, blocks with facts and checked analysis, the builder UI, fixed
-weekly / monthly reports, Word and PDF export. The old Weekly report is
-removed on this branch. Phase 2 (Build a metric) is next.
+weekly / monthly reports, Word and PDF export (Phase 1); saved metrics built
+in Chat (Phase 2); saved reports (Phase 3). The old Weekly report is removed
+on this branch. Still open: sharing reports, an official NHA template.
 
 ## What it is
 
@@ -17,9 +18,13 @@ ABDM data:
 - every block on the doc shows the **number or breakdown, a chart, a plain
   description of what the metric measures, and a short analysis** written from
   the block's own computed facts;
-- **Build a metric**: describe a metric in plain words; it goes through the same
-  pipeline as the chat (understand, clarify, confirm, write and check SQL, run),
-  and once confirmed it is saved to My metrics and can be dragged onto any report;
+- **Build a metric**: ask for it in **Chat** (the full pipeline: understand,
+  clarify, confirm, write and check SQL, run); under the answer choose **Save as
+  metric**. It appears in **My metrics** in the library and can be dragged onto
+  any report (the library's "Build a metric in Chat" link opens Chat);
+- **Saved reports**: **Save** keeps the report (title, dates, state, blocks and
+  chart types) and **My reports** reopens or deletes it; numbers are always
+  recomputed when it is opened;
 - **Fixed reports**: a Weekly / Monthly toggle with a date range. The metric set
   is fixed; the charts, analysis and explainers follow the data;
 - **Export** the report as **Word (.docx)** and **PDF**, in a generic
@@ -71,6 +76,45 @@ ABDM data:
 9. **Tested definitions.** Every catalogue metric is tested on live data against
    an independently written reference query (the chat evals' gold queries
    where they exist).
+10. **Prose is checked, not trusted.** Besides the number check, an analysis
+    or summary is rejected (one retry, then the code-written text) when it
+    claims a rise or fall the facts do not give, or when it copies field names
+    or JSON from the facts. A reply stored in the cache is checked again
+    before it is reused.
+
+## Saved metrics (Phase 2)
+
+A saved metric is the user's own **successful** chat answer, kept for reports.
+
+- **Where its SQL comes from.** The server takes the SQL from the query log
+  entry of that answer (it must belong to the user and have run successfully),
+  never from the browser. On every use it passes the validator and the role
+  check again, with the user's current role.
+- **Shape.** One row with one number is a figure (with the row's name when it
+  has one, e.g. "which state created the most"); exactly one label and one
+  number is a trend (date-like labels) or a ranking; anything else is shown as
+  a plain table with nothing derived from it.
+- **Period.** It follows the report's dates only when its only date logic is
+  its own period's date literals (the headline tile's strict rule), so moving
+  them is like-for-like. Otherwise it stays on the period it was built for (or
+  all data, or "dates as set in the saved query" when a follow-up carried dates
+  the log did not resolve) and the block says it does not follow the report.
+- **Place.** Taken from the answer's resolved place, else read from the SQL's
+  own state / district filters (a follow-up can carry a place from the
+  conversation that the log does not show). The report's state filter never
+  changes a saved metric; the block says so.
+- **Totals and shares** only when the value is certainly a plain SUM or COUNT
+  (not an average, rate, ratio, window share or distinct count, which do not
+  add up); no pie otherwise. A query with LIMIT is a top N (no total of a cut
+  list); a capped list says "first N rows only".
+- **Rankings** are sorted by value, so "leads" is always true. **Trends** get
+  readable labels and partial buckets (outside the period or the data) are
+  excluded from peaks and changes.
+- **No previous-period comparison** for saved metrics, so their analyses may
+  not describe a change (enforced by rule 10). The executive summary is told
+  each block's own period when it differs from the report's.
+- Stored per user in `backend/reports.sqlite` (git-ignored); up to 100 saved
+  metrics and 50 saved reports per user.
 
 ## Metric catalogue
 
@@ -133,7 +177,7 @@ Plus an executive summary written from the facts of all blocks.
 
 ```
 Frontend (Report Builder tab)
-  Metric library  |  Document canvas (blocks)  |  Inspector (chart, period)
+  Metric library (+ My metrics)  |  Document canvas (blocks, chart per block)  |  Save / My reports
         │ drag / Add            │ edit                 │
         ▼                       ▼                      ▼
 Backend /reports/*
@@ -141,27 +185,28 @@ Backend /reports/*
   compute.py     run a block: build SQL → validator + role check → BigQuery → facts
   facts.py       code-computed facts (totals, change, rank, share, peak)
   narrate.py     one model call per block (+ one summary) and the number check
-  store.py       saved reports and custom metrics (SQLite)
+  custom.py      saved metrics: build from a chat answer, shape, period, place, block
+  store.py       saved reports and custom metrics (SQLite, per user)
   export.py      Word (python-docx) and PDF (ReportLab), charts by Matplotlib
-  fixed.py       weekly / monthly report specs
-  router.py      API
-Build a metric → the existing chat graph (run in the builder's drawer), then
-  POST /reports/metrics to save the confirmed SQL + meaning
+  router.py      API (fixed weekly / monthly specs included)
+Build a metric → ask in Chat, then "Save as metric" under the answer:
+  POST /reports/metrics {query_id, name} (the server reads the SQL from the log)
 ```
 
 A report is a list of block specs (`{metric, chart, params}`). The server always
 computes the numbers; exports recompute from the specs, so a downloaded doc
 always reflects the data, never stale numbers from the browser.
 
-### API (planned)
+### API
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /reports/catalogue` | Metrics the user's role can use, by category |
-| `POST /reports/block` | Compute one block (data + facts + analysis) |
+| `GET /reports/catalogue` | Metrics the user's role can use, by category, plus `my_metrics` |
+| `POST /reports/block` | Compute one block (data + facts); `custom:<id>` for a saved metric |
+| `POST /reports/analysis` | The block's checked analysis |
 | `POST /reports/summary` | Executive summary from the blocks' facts |
-| `GET/POST/DELETE /reports/metrics` | The user's saved custom metrics |
-| `GET/POST/DELETE /reports/saved` | The user's saved reports |
+| `GET/POST /reports/metrics`, `DELETE /reports/metrics/{id}` | The user's saved metrics |
+| `GET/POST /reports/saved`, `GET/DELETE /reports/saved/{id}` | The user's saved reports |
 | `POST /reports/fixed` | Build the weekly / monthly report |
 | `POST /reports/export` | Word or PDF of a report spec |
 
@@ -172,8 +217,8 @@ always reflects the data, never stale numbers from the browser.
 | Add a catalogue metric | 1 (its analysis; cached while data is unchanged) | 1–2 (value + previous period) |
 | Change chart type | 0 | 0 |
 | Change the report period / state | 1 per block analysis refreshed | 1–2 per block |
-| Build a custom metric | ~6–8 (a chat question), up to ~10 with retries | 2–4 |
-| Reuse a saved custom metric | 0 if the period can be moved like-for-like, else a re-run | 1 |
+| Build a custom metric | ~6–8 (the chat question), up to ~10 with retries; saving adds 0 | 2–4 for the question; 1 to save |
+| Reuse a saved custom metric | 1 (its analysis; cached) | 1 |
 | Executive summary | 1 | 0 |
 | Fixed weekly / monthly report | ~8 (7 blocks + summary) | ~15–20 |
 | Export Word / PDF | 0 (uses cached analyses) | 1–2 per block (recompute) |
@@ -201,14 +246,30 @@ run at once; on a laptop they run one after another.
   categories as a count of facilities; trend peaks ignore partial periods; and
   daily trends get no first-to-last comparison.
 
+## What was verified (Phases 2 and 3)
+
+- Saved from real chat answers through the API: a Bihar figure that follows
+  the report period (built for June, moved to May: 8,26,464, and to April for
+  Scan & Share: 28,67,575), a monthly trend, a complete ranking (shares add to
+  100%), a top-10 ranking (no shares), and a capped 100-row table.
+- A follow-up answer whose log had no place ("what is this number
+  month-wise?") was labelled "All India" while its SQL filtered Bihar; place
+  and dates are now read from the SQL, and the block says Bihar.
+- The model wrote "an increase" for a figure with no comparison, and copied
+  `_display:` field names into one analysis; both are now rejected (rule 10).
+- In the browser: Save as metric under a live chat answer, My metrics in the
+  library, the blocks on a report, Save, My reports; PDF and Word exports with
+  saved metrics (plain tables in print show at most 6 columns and 15 rows).
+
 ## Phases
 
 1. **Builder core:** catalogue, block compute + facts + analysis with the number
    check, canvas with drag and drop and chart switching, Word and PDF export,
    fixed weekly / monthly reports. Weekly report button removed.
-2. **Build a metric:** chat drawer in the builder, saving custom metrics,
-   reusing them on any report.
-3. **Polish:** saved reports, sharing, report templates.
+2. **Build a metric (built):** Save as metric from a chat answer, My metrics in
+   the library, reuse on any report with the rules above.
+3. **Saved reports (built):** Save and My reports. Still open: sharing reports
+   with others, report templates, an official NHA format.
 
 ## Testing
 
@@ -217,4 +278,8 @@ run at once; on a laptop they run one after another.
 - Facts: unit tests (change, share, rank, coverage).
 - Number check: unit tests with right and wrong analyses.
 - Export: Word and PDF files open and contain every block.
+- Saved metrics (`tests/test_reports_custom.py`): moving periods only when
+  certain, shape / unit / additivity detection, place and dates from SQL,
+  partial periods, owner-only saving and use, per-user store, the endpoints,
+  and the prose checks.
 - Chat accuracy evals re-run before any merge (the builder reuses the pipeline).

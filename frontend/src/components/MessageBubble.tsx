@@ -17,6 +17,8 @@ import HeadlineTile, { singleNumber } from "./HeadlineTile";
 import ProgressPanel from "./ProgressPanel";
 import ResultTable from "./ResultTable";
 import SqlViewer from "./SqlViewer";
+import SaveMetric from "./reports/SaveMetric";
+import { metricName } from "../lib/reportFormat";
 
 /** A pause in a streamed turn: clarifying questions or the confirm card. */
 export interface TurnPause {
@@ -51,6 +53,8 @@ export default function MessageBubble({
   role = "viewer",
   token,
   onMoreRows,
+  onSaveMetric,
+  onOpenReports,
   isEditing = false,
   editingText = "",
   onStartEdit,
@@ -71,6 +75,9 @@ export default function MessageBubble({
   token?: string;
   /** Load the next page of a list cut at the guardrail cap; resolves when appended. */
   onMoreRows?: (queryId: string, offset: number) => Promise<void>;
+  /** Keep this answer as one of the user's metrics (Report Builder). */
+  onSaveMetric?: (queryId: string, name: string, description: string, meaning?: string) => Promise<void>;
+  onOpenReports?: () => void;
   isEditing?: boolean;
   editingText?: string;
   onStartEdit?: (index: number) => void;
@@ -303,6 +310,15 @@ export default function MessageBubble({
           );
         })()}
         {data?.sql && <SqlViewer sql={data.sql} />}
+        {action === "answer" && data?.query_id && data.sql && onSaveMetric && (() => {
+          const confirmed = [...(turn?.pauses ?? [])].reverse().find((p) => p.confirm)?.confirm;
+          const meaning = metricName(confirmed?.restatement || confirmed?.interpretation?.restatement || "") || undefined;
+          return (
+            <SaveMetric suggestName={(meaning || metricName(query || "")).slice(0, 80)} meaning={meaning}
+              onSave={(name, desc) => onSaveMetric(data.query_id as string, name, desc, meaning)}
+              onOpenReports={onOpenReports} />
+          );
+        })()}
         {action === "answer" && data?.query_id && onFeedback && (
           <FeedbackBar onSend={(r, reason) => onFeedback(data.query_id as string, r, reason)} />
         )}

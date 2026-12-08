@@ -28,6 +28,8 @@ Rules:
 - Say what stands out: the size, the change against the previous period, the leaders, the concentration, the peak.
 - If a period is listed in partial_periods, or there is a coverage note, say the figure for it is partial
   and do not call it a fall or a rise.
+- Say the figure rose, fell, grew or declined ONLY when the facts give a direction. With no previous
+  period in the facts, just state the figure: do not describe any change.
 - Never guess causes or reasons. Never mention tables, columns or SQL.
 Return JSON: {"analysis": "<2-3 sentences>"}"""
 
@@ -39,6 +41,8 @@ Rules:
 - "highlights": 3 to 5 short bullets, each about one block, the most important things first.
 - Use ONLY the facts. Every number you write must appear in the facts exactly as written there.
   Do not calculate any new number, percentage or ratio. Never guess causes. Never mention tables or SQL.
+- A block with block_period covers that period, not the report period: say so when you mention it
+  (for example "over all available data").
 - Say a figure rose or fell ONLY when its facts give a direction. A block with comparison_caution has no
   comparison: state its figure without calling it a rise, a fall or growth.
 Return JSON: {"summary": "<sentences>", "highlights": ["<bullet>", "..."]}"""
@@ -90,18 +94,66 @@ def _ask(system: str, user: str, schema: dict, name: str) -> dict:
     return _plain(get_llm_client().generate_json(system, user, schema=schema, schema_name=name) or {})
 
 
-def _checked(system: str, user: str, schema: dict, name: str, texts, allowed: set[str]) -> tuple[dict | None, list[str]]:
-    """Ask, check every number; one retry naming the bad numbers. (result, bad numbers)."""
+_CHANGE_RE = __import__("re").compile(
+    r"\b(increas\w*|decreas\w*|ris(?:e|es|ing)|rose|risen|fell|fall(?:s|en|ing)?(?!\s+(?:under|in|into|within|among))|"
+    r"grow\w*|grew|declin\w*|dropp?\w*|jump\w*|surg\w*|improv\w*|worsen\w*|up from|down from)\b", __import__("re").I)
+
+
+def _has_direction(x) -> bool:
+    """Do the facts give a direction (a comparison) anywhere?"""
+    if isinstance(x, dict):
+        return "direction" in x or any(_has_direction(v) for v in x.values())
+    if isinstance(x, list):
+        return any(_has_direction(v) for v in x)
+    return False
+
+
+_LEAK_RE = __import__("re").compile(r"[{}\[\]]|\b\w*_(?:display|short|value|pct|points|periods|categories|rows)\b|"
+                                   r"(?<!\w)_\w+|\w+:\s*\"")
+
+
+def _leaks(text: str) -> list[str]:
+    """Field names or JSON copied from the facts into the prose."""
+    return [m.group(0) for m in _LEAK_RE.finditer(text or "")]
+
+
+def _change_words(text: str) -> list[str]:
+    return [m.group(0) for m in _CHANGE_RE.finditer(text or "")]
+
+
+def _passes(text: str, allowed: set[str], changes_ok: bool) -> bool:
+    return not (unsupported_numbers(text, allowed) or _leaks(text) or (not changes_ok and _change_words(text)))
+
+
+def _checked(system: str, user: str, schema: dict, name: str, texts, allowed: set[str],
+             changes_ok: bool = True) -> tuple[dict | None, list[str]]:
+    """Ask, then check every number (and, when the facts have no comparison, any
+    claim of a rise or fall); one retry naming the problems. (result, problems)."""
+    def problems(o: dict) -> tuple[list[str], list[str]]:
+        ts = texts(o)
+        return ([n for t in ts for n in unsupported_numbers(t, allowed)] + [x for t in ts for x in _leaks(t)],
+                [] if changes_ok else [w for t in ts for w in _change_words(t)])
+
     out = _ask(system, user, schema, name)
-    bad = [n for t in texts(out) for n in unsupported_numbers(t, allowed)]
-    if not bad:
+    bad, words = problems(out)
+    if not bad and not words:
         return out, []
-    logger.info("report narration: unsupported numbers %s, retrying", bad)
-    retry = (user + "\n\nYour previous answer used numbers that are not in the facts: "
-             + ", ".join(bad) + ". Rewrite it using only numbers that appear in the facts.")
+    logger.info("report narration: unsupported numbers or field names %s, change words %s; retrying", bad, words)
+    retry = user
+    leaked = [b for b in bad if not any(ch.isdigit() for ch in b)]
+    bad = [b for b in bad if b not in leaked]
+    if leaked:
+        retry += ("\n\nYour previous answer copied field names or JSON (" + ", ".join(dict.fromkeys(leaked))
+                  + "). Write plain sentences with the values only.")
+    if bad:
+        retry += ("\n\nYour previous answer used numbers that are not in the facts: " + ", ".join(bad)
+                  + ". Rewrite it using only numbers that appear in the facts.")
+    if words:
+        retry += ("\n\nYour previous answer described a change (" + ", ".join(dict.fromkeys(words))
+                  + ") but the facts give no comparison. State the figures without describing any change.")
     out = _ask(system, retry, schema, name)
-    bad = [n for t in texts(out) for n in unsupported_numbers(t, allowed)]
-    return (out, []) if not bad else (None, bad)
+    bad, words = problems(out)
+    return (out, []) if not bad and not words else (None, bad + words)
 
 
 def fallback_analysis(block: dict) -> str:
@@ -122,6 +174,10 @@ def fallback_analysis(block: dict) -> str:
         if f.get("partial_periods"):
             s += f" Figures for {', '.join(f['partial_periods'])} are partial."
         return s
+    if shape == "list":
+        n = f.get("number_of_rows", 0)
+        return f"The table lists {n} row{'s' if n != 1 else ''} as returned by the saved query." if n else \
+            "No data for this period."
     if f.get("top"):
         t = f["top"][0]
         s = f"{t['label']} leads with {t['display']}" + (f" ({t['share_display']} of the total)." if t.get("share_display") else ".")
@@ -143,18 +199,19 @@ def block_prompt(block: dict) -> str:
 def analyse_block(block: dict) -> dict:
     """{"text", "source": "model" | "code"} for one computed block."""
     if block.get("error") or not block.get("facts") or block["facts"].get("number_of_periods") == 0 \
-            or block["facts"].get("number_of_categories") == 0:
+            or block["facts"].get("number_of_categories") == 0 or block["metric"].get("shape") == "list":
         return {"text": fallback_analysis(block), "source": "code"}
     user = block_prompt(block)
     key = _cache_key(_BLOCK_SYSTEM, user)
-    hit = _cached(key)
-    if hit and hit.get("text"):
-        return hit
     allowed = allowed_numbers(block["facts"], block["period_label"], block.get("place") or "",
                               (block.get("coverage") or {}).get("note") or "")
+    changes_ok = block["metric"].get("shape") == "trend" or _has_direction(block["facts"])
+    hit = _cached(key)
+    if hit and hit.get("text") and _passes(hit["text"], allowed, changes_ok):  # a stored reply is checked again
+        return hit
     try:
         out, bad = _checked(_BLOCK_SYSTEM, user, _BLOCK_SCHEMA, "report_analysis",
-                            lambda o: [str(o.get("analysis") or "")], allowed)
+                            lambda o: [str(o.get("analysis") or "")], allowed, changes_ok=changes_ok)
     except Exception:  # noqa: BLE001 - a model failure falls back to the code-written analysis
         logger.warning("report analysis failed", exc_info=True)
         out, bad = None, []
@@ -185,18 +242,22 @@ def summarise(period_label: str, blocks: list[dict]) -> dict:
         return {"summary": "", "highlights": [], "source": "code"}
     payload = json.dumps({"period": period_label,
                           "blocks": [{"title": b["metric"]["title"], "place": b.get("place") or "All India",
+                                      **({"block_period": b["period_label"]}
+                                         if b.get("period_label") and b["period_label"] != period_label else {}),
                                       "facts": _summary_facts(b["facts"])} for b in usable]},
                          ensure_ascii=False, default=str)
     key = _cache_key(_SUMMARY_SYSTEM, payload)
-    hit = _cached(key)
-    if hit and hit.get("summary"):
-        return hit
     allowed = allowed_numbers(period_label, *[_summary_facts(b["facts"]) for b in usable],
-                              *[b.get("place") or "" for b in usable])
+                              *[b.get("place") or "" for b in usable], *[b.get("period_label") or "" for b in usable])
+    changes_ok = any(b["metric"].get("shape") == "trend" or _has_direction(_summary_facts(b["facts"])) for b in usable)
+    hit = _cached(key)
+    if hit and hit.get("summary") and all(_passes(t, allowed, changes_ok)
+                                          for t in [hit["summary"], *(hit.get("highlights") or [])]):
+        return hit
     try:
         out, _ = _checked(_SUMMARY_SYSTEM, payload, _SUMMARY_SCHEMA, "report_summary",
                           lambda o: [str(o.get("summary") or "")] + [str(h) for h in o.get("highlights") or []],
-                          allowed)
+                          allowed, changes_ok=changes_ok)
     except Exception:  # noqa: BLE001
         logger.warning("report summary failed", exc_info=True)
         out = None

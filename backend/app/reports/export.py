@@ -21,6 +21,7 @@ DISCLAIMER = ("AI-generated analysis may contain inaccuracies. Please verify the
               "All figures are computed from ABDM data.")
 DISCLAIMER_SHORT = "AI-generated analysis may contain inaccuracies. Please verify the results before taking actions."
 TABLE_ROWS = 15
+LIST_COLS = 6  # a saved metric's plain table: at most this many columns in print
 
 
 def _pretty(col: str) -> str:
@@ -35,13 +36,37 @@ def _headline(b: dict) -> tuple[str, str]:
     """(big figure, comparison line) for a value block."""
     f = b.get("facts") or {}
     big = f.get("value_display", "—")
-    line = ""
+    line = f.get("label") or ""  # a saved metric's "which state …": whose figure it is
     if f.get("previous_display"):
         d = f.get("direction")
         ch = f.get("change_pct_display") or f.get("change_display")
         line = (f"{'▲' if d == 'up' else '▼' if d == 'down' else '■'} {ch} vs {f['previous_period']} "
                 f"({f['previous_display']})") if d != "unchanged" else f"Unchanged vs {f['previous_period']}"
     return big, line
+
+
+def _cell(v) -> str:
+    from app.reports.facts import indian
+
+    if v is None:
+        return "—"
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, (int, float)):
+        return indian(v, 0 if float(v).is_integer() else 2)
+    s = str(v)
+    return s if len(s) <= 60 else s[:59] + "…"
+
+
+def _list_table(b: dict) -> tuple[list[str], list[list[str]], str | None]:
+    """A saved metric's result shown as it is: columns as returned, nothing derived."""
+    cols, rows = b.get("columns") or [], b.get("rows") or []
+    show = cols[:LIST_COLS]
+    body = [[_cell(r.get(c)) for c in show] for r in rows[:TABLE_ROWS]]
+    more = [f"{len(rows) - TABLE_ROWS} more rows" if len(rows) > TABLE_ROWS else "",
+            f"{len(cols) - LIST_COLS} more columns" if len(cols) > LIST_COLS else ""]
+    more = [m for m in more if m]
+    return [_pretty(c) for c in show], body, ("and " + " and ".join(more) + " (see the app)") if more else None
 
 
 def _table(b: dict) -> tuple[list[str], list[list[str]], str | None]:
@@ -51,16 +76,21 @@ def _table(b: dict) -> tuple[list[str], list[list[str]], str | None]:
     unit = b["metric"]["unit"]
     if not cols or b["metric"]["shape"] == "value":
         return [], [], None
+    if b["metric"]["shape"] == "list":
+        return _list_table(b)
     lab = cols[0]
+    additive = b["metric"].get("additive", True)
     total = sum(float(r.get("value") or 0) for r in rows) or 0
-    shares = b["metric"]["shape"] in ("ranking", "mix") and not b["metric"].get("top_n") and total > 0
-    head = [_pretty(lab), b["metric"]["measure"] or "Value"] + (["Share"] if shares else [])
+    shares = (b["metric"]["shape"] in ("ranking", "mix") and additive and not b["metric"].get("top_n")
+              and total > 0)
+    head = [b["metric"].get("label_name") or _pretty(lab), b["metric"]["measure"] or "Value"] + \
+        (["Share"] if shares else [])
     body = []
     for r in rows[:TABLE_ROWS]:
         v = float(r.get("value") or 0)
         body.append([str(r.get(lab)), display(v, unit)] + ([f"{v / total * 100:.1f}%"] if shares else []))
     more = f"and {len(rows) - TABLE_ROWS} more" if len(rows) > TABLE_ROWS else None
-    if b["metric"]["shape"] != "trend" and not b["metric"].get("top_n") and len(rows) > 1:
+    if b["metric"]["shape"] != "trend" and additive and not b["metric"].get("top_n") and len(rows) > 1:
         body.append(["Total", display(total, unit)] + (["100%"] if shares else []))
     return head, body, more
 
@@ -115,6 +145,8 @@ def to_pdf(report: dict) -> bytes:
         "muted": ParagraphStyle("m", fontName="DejaVu", fontSize=8.5, leading=12, textColor=muted),
         "note": ParagraphStyle("n", fontName="DejaVu-Oblique", fontSize=8, leading=11, textColor=muted),
         "big": ParagraphStyle("big", fontName="DejaVu-Bold", fontSize=20, leading=24, textColor=navy),
+        "cell": ParagraphStyle("c", fontName="DejaVu", fontSize=8, leading=10, textColor=ink),
+        "cell_h": ParagraphStyle("ch", fontName="DejaVu-Bold", fontSize=8, leading=10, textColor=navy),
         "bullet": ParagraphStyle("bl", fontName="DejaVu", fontSize=9.5, leading=14, textColor=ink, leftIndent=12,
                                  bulletIndent=2),
     }
@@ -197,7 +229,11 @@ def to_pdf(report: dict) -> bytes:
         if png and b["metric"]["shape"] == "trend":
             body = []  # the chart carries a trend; the table view shows every point
         if body:
-            t = Table([head] + body, colWidths=None, hAlign="LEFT", repeatRows=1)
+            plain = b["metric"]["shape"] == "list"
+            data = ([[Paragraph(esc(c), st["cell_h"]) for c in head]] +
+                    [[Paragraph(esc(c), st["cell"]) for c in row] for row in body]) if plain else [head] + body
+            t = Table(data, colWidths=[width / len(head)] * len(head) if plain else None, hAlign="LEFT",
+                      repeatRows=1)
             t.setStyle(TableStyle([
                 ("FONT", (0, 0), (-1, 0), "DejaVu-Bold", 8.5), ("FONT", (0, 1), (-1, -1), "DejaVu", 8.5),
                 ("TEXTCOLOR", (0, 0), (-1, 0), navy), ("LINEBELOW", (0, 0), (-1, 0), 0.8, navy),

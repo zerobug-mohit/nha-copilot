@@ -14,6 +14,7 @@ function Headline({ data }: { data: ReportBlockData }) {
   const dir = f.direction as string | undefined;
   return (
     <div className="py-1">
+      {f.label && <div className="text-[13px] font-medium text-ink-muted">{f.label}</div>}
       <div className="text-[30px] font-semibold leading-tight tracking-[-0.01em] text-brand tabular-nums">
         {f.value_display ?? "—"}
       </div>
@@ -76,6 +77,9 @@ export default function ReportBlock({
           <h3 className="text-[15px] font-semibold text-ink">
             <span className="mr-1.5 text-ink-faint tabular-nums">{index + 1}.</span>
             {title}
+            {d?.metric.custom && (
+              <span className="ml-2 rounded-full bg-surface-alt px-2 py-0.5 align-middle text-[11px] font-medium text-ink-muted">Saved metric</span>
+            )}
           </h3>
           <p className="text-[12.5px] text-ink-muted">
             {d ? `${d.period_label} · ${d.place ?? "All India"}` : "Loading…"}

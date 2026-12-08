@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayValue, pairs, pieSlices, toExclusive, toInclusive } from "./reportFormat";
+import { displayValue, metricName, pairs, pieSlices, toExclusive, toInclusive } from "./reportFormat";
 
 describe("report formatting", () => {
   it("formats values by unit, in lakh/crore grouping", () => {
@@ -17,5 +17,14 @@ describe("report formatting", () => {
     expect(s).toHaveLength(6);
     expect(s[5]).toEqual({ label: "Others", value: 13 });
     expect(s.reduce((a, x) => a + x.value, 0)).toBe(28);
+  });
+});
+
+describe("metricName", () => {
+  it("turns the restatement into a name", () => {
+    expect(metricName("You want to know the total number of ABHA IDs created in Bihar across all time."))
+      .toBe("Total number of ABHA IDs created in Bihar across all time");
+    expect(metricName("how many facilities by ownership?")).toBe("How many facilities by ownership");
+    expect(metricName("")).toBe("");
   });
 });

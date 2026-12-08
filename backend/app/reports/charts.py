@@ -57,7 +57,7 @@ def _wrap(s: str, n: int = 28) -> str:
 
 def render(block: dict, chart: str) -> bytes | None:
     """PNG bytes for the block's chart, or None (tiles and tables have no image)."""
-    if chart in ("tile", "table") or block.get("metric", {}).get("shape") == "value":
+    if chart in ("tile", "table") or block.get("metric", {}).get("shape") in ("value", "list"):
         return None
     labels, values = _series(block)
     if not labels:

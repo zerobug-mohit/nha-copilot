@@ -50,6 +50,7 @@ class Metric:
     sql: Callable[[Params], str] = field(default=lambda p: "", repr=False, compare=False)
     post: Callable[[list[dict]], list[dict]] | None = field(default=None, repr=False, compare=False)
     top_n: int | None = None       # rankings cut to the top N (stated on the block)
+    additive: bool = True          # values of rows add up (totals, shares); False for averages, rates
 
 
 # --------------------------------------------------------------------------- helpers

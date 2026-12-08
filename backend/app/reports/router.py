@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.auth.jwt import CurrentUser, get_current_user
 from app.rate_limit import limiter
+from app.reports import custom, store
 from app.reports import export as X
 from app.reports.catalogue import BY_ID, CATEGORIES, FIXED_REPORT, METRICS
 from app.reports.compute import BlockError, allowed_for, compute_block, metric_meta
@@ -40,6 +41,31 @@ class FixedIn(BaseModel):
     start: Optional[date] = None
     end: Optional[date] = None
     state_code: Optional[int] = None
+
+
+class MetricIn(BaseModel):
+    query_id: str = Field(min_length=8, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    description: Optional[str] = Field(default=None, max_length=400)
+    meaning: Optional[str] = Field(default=None, max_length=300)
+
+
+class SavedBlock(BaseModel):
+    metric: str = Field(min_length=1, max_length=64)
+    chart: Optional[str] = Field(default=None, max_length=16)
+
+
+class SavedIn(BaseModel):
+    id: Optional[int] = None
+    title: str = Field(min_length=1, max_length=120)
+    start: date
+    end: date
+    state_code: Optional[int] = None
+    blocks: List[SavedBlock] = Field(max_length=40)
+
+
+MAX_METRICS = 100
+MAX_REPORTS = 50
 
 
 class ExportIn(BaseModel):
@@ -76,13 +102,25 @@ def _place_name(code: Optional[int]) -> str:
     return _place(code) or "All India"
 
 
-def _compute(b: BlockIn, role: str) -> dict:
+def _custom_meta(rec: dict) -> dict:
+    m = custom.as_metric(rec)
+    return metric_meta(m) | {"custom": True, "redatable": rec["redatable"], "period_bound": rec["redatable"],
+                             "built_for": {"period": (rec.get("period") or {}).get("label"), "place": rec.get("place")},
+                             "question": rec.get("question")}
+
+
+def _compute(b: BlockIn, user: CurrentUser) -> dict:
     try:
-        return compute_block(b.metric, b.start, b.end, b.state_code, role)
+        return compute_block(b.metric, b.start, b.end, b.state_code, user.role, user.username)
     except BlockError as e:
         m = BY_ID.get(b.metric)
-        return {"metric": metric_meta(m) if m else {"title": b.metric, "shape": "value", "charts": ["tile"],
-                                                    "explainer": "", "unit": "count", "measure": ""},
+        meta = metric_meta(m) if m else None
+        if meta is None and b.metric.startswith("custom:"):
+            rec = next((r for r in store.list_metrics(user.username) if f"custom:{r['id']}" == b.metric), None)
+            meta = _custom_meta(rec) if rec else None
+        return {"metric": meta or {"title": "Saved metric (deleted)" if b.metric.startswith("custom:") else b.metric,
+                                   "shape": "value", "charts": ["tile"], "explainer": "", "unit": "count",
+                                   "measure": ""},
                 "error": str(e), "period_label": period_label(b.start, b.end), "place": _place_name(b.state_code)}
 
 
@@ -108,26 +146,27 @@ def catalogue(user: CurrentUser = Depends(get_current_user)):
         "periods": {"monthly": {"start": ms.isoformat(), "end": me.isoformat()},
                     "weekly": {"start": ws.isoformat(), "end": we.isoformat()}},
         "states": states,
+        "my_metrics": [_custom_meta(r) for r in store.list_metrics(user.username)],
     }
 
 
 @router.post("/block")
 @limiter.limit("120/minute")
 def block(request: Request, body: BlockIn = Body(...), user: CurrentUser = Depends(get_current_user)):
-    return _compute(body, user.role)
+    return _compute(body, user)
 
 
 @router.post("/analysis")
 @limiter.limit("60/minute")
 def analysis(request: Request, body: BlockIn = Body(...), user: CurrentUser = Depends(get_current_user)):
-    b = _compute(body, user.role)
+    b = _compute(body, user)
     return analyse_block(b) if not b.get("error") else {"text": "", "source": "code"}
 
 
 @router.post("/summary")
 @limiter.limit("30/minute")
 def summary(request: Request, body: SummaryIn = Body(...), user: CurrentUser = Depends(get_current_user)):
-    blocks = [_compute(b, user.role) for b in body.blocks]
+    blocks = [_compute(b, user) for b in body.blocks]
     label = blocks[0].get("period_label", "") if blocks else ""
     return summarise(label, blocks)
 
@@ -151,7 +190,7 @@ def fixed(body: FixedIn = Body(...), user: CurrentUser = Depends(get_current_use
 def export(request: Request, body: ExportIn = Body(...), user: CurrentUser = Depends(get_current_user)):
     items = []
     for b in body.blocks:
-        blk = _compute(b, user.role)
+        blk = _compute(b, user)
         items.append({"block": blk, "chart": b.chart,
                       "analysis": analyse_block(blk) if not blk.get("error") else {}})
     first = body.blocks[0]
@@ -168,3 +207,68 @@ def export(request: Request, body: ExportIn = Body(...), user: CurrentUser = Dep
     logger.info("report export %s (%d blocks) by %s", body.format, len(items), user.username)
     return Response(content=data, media_type=mime,
                     headers={"Content-Disposition": f'attachment; filename="{name}.{body.format}"'})
+
+
+# ---- My metrics (built in chat, saved, reused) -------------------------------------------
+@router.get("/metrics")
+def my_metrics(user: CurrentUser = Depends(get_current_user)):
+    return {"metrics": [_custom_meta(r) for r in store.list_metrics(user.username)]}
+
+
+@router.post("/metrics")
+@limiter.limit("20/minute")
+def save_metric(request: Request, body: MetricIn = Body(...), user: CurrentUser = Depends(get_current_user)):
+    if len(store.list_metrics(user.username)) >= MAX_METRICS:
+        raise HTTPException(status_code=400, detail=f"You can keep up to {MAX_METRICS} saved metrics. "
+                                                    "Delete one to save another.")
+    try:
+        rec = custom.build(user.username, user.role, body.query_id, body.name, body.description, body.meaning)
+    except custom.CustomError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    rec["id"] = store.add_metric(user.username, rec)
+    logger.info("custom metric %s saved by %s (%s, redatable=%s)", rec["id"], user.username, rec["shape"],
+                rec["redatable"])
+    return _custom_meta(rec)
+
+
+@router.delete("/metrics/{metric_id}")
+def delete_metric(metric_id: int, user: CurrentUser = Depends(get_current_user)):
+    if not store.delete_metric(user.username, metric_id):
+        raise HTTPException(status_code=404, detail="Not found.")
+    return {"ok": True}
+
+
+# ---- Saved reports (spec only; numbers are always recomputed) ----------------------------
+@router.get("/saved")
+def saved_reports(user: CurrentUser = Depends(get_current_user)):
+    return {"reports": store.list_reports(user.username)}
+
+
+@router.get("/saved/{report_id}")
+def saved_report(report_id: int, user: CurrentUser = Depends(get_current_user)):
+    r = store.get_report(user.username, report_id)
+    if r is None:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return r
+
+
+@router.post("/saved")
+@limiter.limit("30/minute")
+def save_report(request: Request, body: SavedIn = Body(...), user: CurrentUser = Depends(get_current_user)):
+    if body.end <= body.start:
+        raise HTTPException(status_code=400, detail="The end date must be after the start date.")
+    existing = store.get_report(user.username, body.id) if body.id is not None else None
+    if existing is None and len(store.list_reports(user.username)) >= MAX_REPORTS:
+        raise HTTPException(status_code=400, detail=f"You can keep up to {MAX_REPORTS} saved reports. "
+                                                    "Delete one to save another.")
+    spec = {"title": body.title, "start": body.start.isoformat(), "end": body.end.isoformat(),
+            "state_code": body.state_code, "blocks": [b.model_dump() for b in body.blocks]}
+    rid = store.save_report(user.username, body.title, spec, existing["id"] if existing else None)
+    return {"id": rid, "title": body.title}
+
+
+@router.delete("/saved/{report_id}")
+def delete_saved(report_id: int, user: CurrentUser = Depends(get_current_user)):
+    if not store.delete_report(user.username, report_id):
+        raise HTTPException(status_code=404, detail="Not found.")
+    return {"ok": True}

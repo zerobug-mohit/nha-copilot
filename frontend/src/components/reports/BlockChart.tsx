@@ -23,21 +23,54 @@ function Tip({ active, payload, unit }: any) {
 }
 
 /** One block's chart, drawn from the server's rows (bar, line, area, pie or table). */
+function cell(v: unknown): string {
+  if (v === null || v === undefined || v === "") return "—";
+  if (typeof v === "number") return v.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  return String(v);
+}
+
+/** A saved metric's result as it came back: every column, nothing derived (no totals or shares). */
+function PlainTable({ block }: { block: ReportBlockData }) {
+  const cols = block.columns ?? [];
+  const rows = block.rows ?? [];
+  if (!rows.length) return <p className="py-6 text-center text-[13px] text-ink-faint">No data for this period.</p>;
+  return (
+    <div className="max-h-80 overflow-auto rounded-lg border border-line">
+      <table className="min-w-full text-[13px]">
+        <thead className="sticky top-0 bg-surface-alt text-left text-ink-muted">
+          <tr>{cols.map((c) => <th key={c} className="whitespace-nowrap px-3 py-2 font-medium">{c.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase())}</th>)}</tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i} className="border-t border-line/70">
+              {cols.map((c) => (
+                <td key={c} className={`px-3 py-1.5 text-ink ${typeof r[c] === "number" ? "text-right tabular-nums" : ""}`}>{cell(r[c])}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export default function BlockChart({ block, chart }: { block: ReportBlockData; chart: string }) {
   const unit = block.metric.unit as Unit;
+  if (block.metric.shape === "list") return <PlainTable block={block} />;
   const data = pairs(block.columns, block.rows);
   if (!data.length) return <p className="py-6 text-center text-[13px] text-ink-faint">No data for this period.</p>;
   const isTrend = block.metric.shape === "trend";
+  const additive = block.metric.additive !== false; // a total of averages or rates means nothing
 
   if (chart === "table") {
     const total = data.reduce((s, x) => s + x.value, 0);
-    const shares = !isTrend && !block.metric.top_n && total > 0;
+    const shares = !isTrend && additive && !block.metric.top_n && total > 0;
     return (
       <div className="max-h-80 overflow-auto rounded-lg border border-line">
         <table className="min-w-full text-[13px]">
           <thead className="sticky top-0 bg-surface-alt text-left text-ink-muted">
             <tr>
-              <th className="px-3 py-2 font-medium">{(block.columns?.[0] ?? "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())}</th>
+              <th className="px-3 py-2 font-medium">{block.metric.label_name ?? (block.columns?.[0] ?? "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())}</th>
               <th className="px-3 py-2 text-right font-medium">{block.metric.measure || "Value"}</th>
               {shares && <th className="px-3 py-2 text-right font-medium">Share</th>}
             </tr>
@@ -50,7 +83,7 @@ export default function BlockChart({ block, chart }: { block: ReportBlockData; c
                 {shares && <td className="px-3 py-1.5 text-right tabular-nums text-ink-muted">{((r.value / total) * 100).toFixed(1)}%</td>}
               </tr>
             ))}
-            {!isTrend && !block.metric.top_n && data.length > 1 && (
+            {!isTrend && additive && !block.metric.top_n && data.length > 1 && (
               <tr className="border-t-2 border-line-strong font-semibold">
                 <td className="px-3 py-1.5">Total</td>
                 <td className="px-3 py-1.5 text-right tabular-nums">{displayValue(total, unit)}</td>

@@ -141,7 +141,8 @@ def value_facts(metric: Metric, value: float, prev: float | None, label: str, pr
     return f
 
 
-def trend_facts(metric: Metric, rows: list[dict], start: date, end: date, grain: str, cov: dict) -> dict:
+def trend_facts(metric: Metric, rows: list[dict], start: date, end: date, grain: str, cov: dict,
+                partial: list[str] | None = None) -> dict:
     pts = [(str(r.get("period")), _num(r.get("value"))) for r in rows]
     if not pts:
         return {"number_of_periods": 0}
@@ -152,8 +153,13 @@ def trend_facts(metric: Metric, rows: list[dict], start: date, end: date, grain:
             d["short"] = short(p[1])
         return d
 
-    f = {"number_of_periods": len(pts), "grain": grain, "total_display": display(total, metric.unit),
-         "first": pt(pts[0]), "last": pt(pts[-1])}
+    f = {"number_of_periods": len(pts), "grain": grain, "first": pt(pts[0]), "last": pt(pts[-1])}
+    if metric.additive:
+        f["total_display"] = display(total, metric.unit)
+    if partial is not None:  # worked out by the caller (custom metrics: from their own buckets)
+        if partial:
+            f["partial_periods"] = list(dict.fromkeys(partial))
+        return _trend_rank(f, pts, partial, grain, pt)
     # A bucket that is only partly inside the period (or the data) is not comparable.
     partial = []
     aligned_start = (grain == "day" or (grain == "month" and start.day == 1)
@@ -167,12 +173,16 @@ def trend_facts(metric: Metric, rows: list[dict], start: date, end: date, grain:
         partial.append(pts[-1][0])
     if partial:
         f["partial_periods"] = list(dict.fromkeys(partial))
+    return _trend_rank(f, pts, partial, grain, pt)
+
+
+def _trend_rank(f: dict, pts: list[tuple[str, float]], partial: list[str], grain: str, pt) -> dict:
     full = [p for p in pts if p[0] not in partial]
     # Peak and lowest among complete periods only (a partial one is not comparable).
     ranked = full or pts
     f["peak"], f["lowest"] = pt(max(ranked, key=lambda x: x[1])), pt(min(ranked, key=lambda x: x[1]))
     # First-to-last change only between weeks or months: two single days are not a meaningful comparison.
-    if grain != "day" and len(full) >= 2 and full[0][1]:
+    if grain in ("week", "month") and len(full) >= 2 and full[0][1]:
         ch = (full[-1][1] - full[0][1]) / full[0][1] * 100
         f["change_first_to_last_full"] = {"from": full[0][0], "to": full[-1][0],
                                           "change_pct_display": f"{abs(ch):.1f}%",
@@ -185,8 +195,10 @@ def breakdown_facts(metric: Metric, rows: list[dict], label_col: str) -> dict:
     if not items:
         return {"number_of_categories": 0}
     total = sum(v for _, v in items)
-    f: dict = {"number_of_categories": len(items), "total_display": display(total, metric.unit)}
-    shares = metric.top_n is None and total > 0  # shares of a cut list would mislead
+    f: dict = {"number_of_categories": len(items)}
+    if metric.additive:  # a total of averages or rates means nothing
+        f["total_display"] = display(total, metric.unit)
+    shares = metric.additive and metric.top_n is None and total > 0  # shares of a cut list would mislead
     if metric.top_n:
         f["note"] = f"Top {metric.top_n} only; the total is of the items shown."
 

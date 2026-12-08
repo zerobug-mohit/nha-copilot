@@ -256,7 +256,7 @@ export interface MetricMeta {
   category: string;
   title: string;
   explainer: string;
-  shape: "value" | "trend" | "ranking" | "mix";
+  shape: "value" | "trend" | "ranking" | "mix" | "list";
   unit: "count" | "rupees" | "percent";
   charts: string[];
   measure: string;
@@ -264,6 +264,15 @@ export interface MetricMeta {
   period_bound: boolean;
   state_scoped: boolean;
   top_n: number | null;
+  /** Values add up (totals and shares are shown only then). */
+  additive?: boolean;
+  /** A saved metric (built in chat): follows the report period only when redatable. */
+  custom?: boolean;
+  redatable?: boolean;
+  built_for?: { period?: string | null; place?: string | null };
+  question?: string | null;
+  /** Header of the label column (saved rankings). */
+  label_name?: string;
 }
 
 export interface ReportCatalogue {
@@ -272,6 +281,8 @@ export interface ReportCatalogue {
   default_period: { start: string; end: string };
   periods: { monthly: { start: string; end: string }; weekly: { start: string; end: string } };
   states: { code: number; name: string }[];
+  /** The user's saved metrics (built in chat). */
+  my_metrics: MetricMeta[];
 }
 
 export interface ReportBlockData {
@@ -296,15 +307,20 @@ export interface BlockSpec {
   chart?: string;
 }
 
-async function postJson<T>(token: string, path: string, body: unknown): Promise<T> {
+async function sendJson<T>(token: string, method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(url(path), {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    body: JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  if (!res.ok) {
+    let detail = "";
+    try { detail = (await res.json()).detail; } catch { /* not JSON */ }
+    throw new Error(typeof detail === "string" && detail ? detail : `Request failed (${res.status})`);
+  }
   return res.json();
 }
+const postJson = <T,>(token: string, path: string, body: unknown) => sendJson<T>(token, "POST", path, body);
 
 export async function fetchReportCatalogue(token: string): Promise<ReportCatalogue> {
   const res = await fetch(url("/reports/catalogue"), { headers: { Authorization: `Bearer ${token}` } });
@@ -339,3 +355,25 @@ export async function exportReport(token: string, format: "pdf" | "docx", title:
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
+
+// ---- My metrics (saved from a chat answer) and saved reports ----
+export const saveMetric = (token: string, body: { query_id: string; name: string; description?: string; meaning?: string }) =>
+  postJson<MetricMeta>(token, "/reports/metrics", body);
+export const deleteMetric = (token: string, id: string) =>
+  sendJson<{ ok: boolean }>(token, "DELETE", `/reports/metrics/${encodeURIComponent(id.replace(/^custom:/, ""))}`);
+
+export interface SavedReportSpec {
+  title: string;
+  start: string;
+  end: string;
+  state_code: number | null;
+  blocks: { metric: string; chart?: string }[];
+}
+export const listSavedReports = (token: string) =>
+  sendJson<{ reports: { id: number; title: string; updated: number }[] }>(token, "GET", "/reports/saved");
+export const getSavedReport = (token: string, id: number) =>
+  sendJson<{ id: number; title: string; spec: SavedReportSpec }>(token, "GET", `/reports/saved/${id}`);
+export const saveReportSpec = (token: string, spec: SavedReportSpec & { id?: number | null }) =>
+  postJson<{ id: number; title: string }>(token, "/reports/saved", spec);
+export const deleteSavedReport = (token: string, id: number) =>
+  sendJson<{ ok: boolean }>(token, "DELETE", `/reports/saved/${id}`);

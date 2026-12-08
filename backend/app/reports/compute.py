@@ -31,7 +31,8 @@ class BlockError(Exception):
 def metric_meta(m: Metric) -> dict:
     return {"id": m.id, "category": m.category, "title": m.title, "explainer": m.explainer, "shape": m.shape,
             "unit": m.unit, "charts": list(m.charts), "measure": m.measure, "min_role": m.min_role,
-            "period_bound": m.date_col is not None, "state_scoped": m.state_col is not None, "top_n": m.top_n}
+            "period_bound": m.date_col is not None, "state_scoped": m.state_col is not None, "top_n": m.top_n,
+            "additive": m.additive}
 
 
 def allowed_for(m: Metric, role: str) -> bool:
@@ -100,7 +101,46 @@ def _missing_days(m: Metric, start: date, end: date) -> str | None:
     return f"{F.period_label(start, end)} has data for {have} of its {want} days"
 
 
-def compute_block(metric_id: str, start: date, end: date, state_code: int | None, role: str) -> dict:
+def _remember(key: tuple, now: float, block: dict) -> dict:
+    with _lock:
+        _cache[key] = (now, block)
+        if len(_cache) > 500:
+            for k in sorted(_cache, key=lambda k: _cache[k][0])[:100]:
+                _cache.pop(k, None)
+    return block
+
+
+def _custom_block(metric_id: str, start: date, end: date, state_code: int | None, role: str,
+                  user: str | None) -> dict:
+    """A saved custom metric ("custom:<id>"): only its owner's, re-checked on every run."""
+    from app.reports import custom, store
+
+    try:
+        mid = int(metric_id.split(":", 1)[1])
+    except (IndexError, ValueError):
+        raise BlockError("Unknown metric.") from None
+    rec = store.get_metric(user, mid) if user else None
+    if rec is None:
+        raise BlockError("This saved metric was not found (it may have been deleted).")
+    if end <= start:
+        raise BlockError("The end date must be after the start date.")
+    key = ("custom", user, mid, start, end, state_code is not None, ROLE_LEVELS.get(role, 0))
+    now = time.time()
+    with _lock:
+        hit = _cache.get(key)
+        if hit and now - hit[0] < _CACHE_TTL:
+            return hit[1]
+    try:
+        block = custom.compute(rec, start, end, state_code, role)
+    except custom.CustomError as e:
+        raise BlockError(str(e)) from None
+    return _remember(key, now, block)
+
+
+def compute_block(metric_id: str, start: date, end: date, state_code: int | None, role: str,
+                  user: str | None = None) -> dict:
+    if metric_id.startswith("custom:"):
+        return _custom_block(metric_id, start, end, state_code, role, user)
     m = BY_ID.get(metric_id)
     if m is None:
         raise BlockError("Unknown metric.")
@@ -152,9 +192,4 @@ def compute_block(metric_id: str, start: date, end: date, state_code: int | None
         block.update(columns=cols, rows=rows,
                      facts=(F.trend_facts(m, rows, start, end, grain, cov) if m.shape == "trend"
                             else F.breakdown_facts(m, rows, label_col)))
-    with _lock:
-        _cache[key] = (now, block)
-        if len(_cache) > 500:
-            for k in sorted(_cache, key=lambda k: _cache[k][0])[:100]:
-                _cache.pop(k, None)
-    return block
+    return _remember(key, now, block)
