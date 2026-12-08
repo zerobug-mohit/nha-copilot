@@ -171,7 +171,8 @@ def trend_facts(metric: Metric, rows: list[dict], start: date, end: date, grain:
     # Peak and lowest among complete periods only (a partial one is not comparable).
     ranked = full or pts
     f["peak"], f["lowest"] = pt(max(ranked, key=lambda x: x[1])), pt(min(ranked, key=lambda x: x[1]))
-    if len(full) >= 2 and full[0][1]:
+    # First-to-last change only between weeks or months: two single days are not a meaningful comparison.
+    if grain != "day" and len(full) >= 2 and full[0][1]:
         ch = (full[-1][1] - full[0][1]) / full[0][1] * 100
         f["change_first_to_last_full"] = {"from": full[0][0], "to": full[-1][0],
                                           "change_pct_display": f"{abs(ch):.1f}%",

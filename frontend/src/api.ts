@@ -55,48 +55,6 @@ export interface Delta {
   change: number;
   pct: number | null;
 }
-export interface WeeklyReport {
-  period: { start: string; end: string };
-  kpis: {
-    abha_created: number;
-    facilities_verified: number;
-    hpr_verified: number;
-    records_linked: number;
-    scan_share_txns: number;
-    scan_pay_txns: number;
-    scan_pay_amount: number;
-    active_facility_links: number;
-    states_covered: number;
-    wow: {
-      abha_created: Delta;
-      records_linked: Delta;
-      scan_share_txns: Delta;
-      scan_pay_txns: Delta;
-    };
-  };
-  abha_by_state: { state: string; abha_created: number }[];
-  scan_share_by_state: { state: string; transactions: number }[];
-  linked_by_state: { state: string; records_linked: number }[];
-  facilities_by_ownership: { ownership: string; facilities: number }[];
-  facilities_by_type: { facility_type: string; facilities: number }[];
-  hpr_by_type: { hpr_type: string; professionals: number }[];
-  scan_pay_by_status: { payment_status: string; records: number; amount: number }[];
-  links_by_bridge: { bridge_name: string; active_links: number }[];
-  bridge_by_status: { status: string; bridges: number }[];
-  analysis: { summary?: string; insights?: string[]; trends?: string[] } | null;
-}
-
-export async function fetchWeeklyReport(
-  token: string,
-  start: string,
-  end: string
-): Promise<WeeklyReport> {
-  const res = await fetch(url(`/report/weekly?start=${start}&end=${end}`), {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) throw new Error(`Report failed (${res.status}): ${await res.text()}`);
-  return res.json();
-}
 
 /** The next page of a list answer cut at the guardrail cap ("Next 100 rows"). */
 export interface PageResult {
@@ -290,4 +248,94 @@ export function parseSseBlock(block: string): StreamEvent | null {
   } catch {
     return null;
   }
+}
+
+// ---- Report Builder (/reports/*, experimental: docs/report-builder.md) ----
+export interface MetricMeta {
+  id: string;
+  category: string;
+  title: string;
+  explainer: string;
+  shape: "value" | "trend" | "ranking" | "mix";
+  unit: "count" | "rupees" | "percent";
+  charts: string[];
+  measure: string;
+  min_role: string;
+  period_bound: boolean;
+  state_scoped: boolean;
+  top_n: number | null;
+}
+
+export interface ReportCatalogue {
+  categories: { name: string; metrics: MetricMeta[] }[];
+  data_window: { from: string; to: string };
+  default_period: { start: string; end: string };
+  periods: { monthly: { start: string; end: string }; weekly: { start: string; end: string } };
+  states: { code: number; name: string }[];
+}
+
+export interface ReportBlockData {
+  metric: MetricMeta;
+  error?: string;
+  start?: string;
+  end?: string;
+  place?: string | null;
+  period_label: string;
+  coverage?: { status: string; note?: string };
+  comparison_note?: string;
+  columns?: string[];
+  rows?: Record<string, unknown>[];
+  facts?: Record<string, any>;
+}
+
+export interface BlockSpec {
+  metric: string;
+  start: string;
+  end: string;
+  state_code: number | null;
+  chart?: string;
+}
+
+async function postJson<T>(token: string, path: string, body: unknown): Promise<T> {
+  const res = await fetch(url(path), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.json();
+}
+
+export async function fetchReportCatalogue(token: string): Promise<ReportCatalogue> {
+  const res = await fetch(url("/reports/catalogue"), { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`Could not load metrics (${res.status})`);
+  return res.json();
+}
+
+export const fetchReportBlock = (token: string, b: BlockSpec) => postJson<ReportBlockData>(token, "/reports/block", b);
+export const fetchReportAnalysis = (token: string, b: BlockSpec) =>
+  postJson<{ text: string; source: "model" | "code" }>(token, "/reports/analysis", b);
+export const fetchReportSummary = (token: string, blocks: BlockSpec[]) =>
+  postJson<{ summary: string; highlights: string[]; source: string }>(token, "/reports/summary", { blocks });
+export const fetchFixedReport = (token: string, kind: "weekly" | "monthly", start?: string, end?: string,
+  state_code?: number | null) =>
+  postJson<{ title: string; start: string; end: string; blocks: { metric: string; chart: string }[] }>(
+    token, "/reports/fixed", { kind, start, end, state_code });
+
+export async function exportReport(token: string, format: "pdf" | "docx", title: string, blocks: BlockSpec[],
+  includeSummary: boolean): Promise<void> {
+  const res = await fetch(url("/reports/export"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ format, title, blocks, include_summary: includeSummary }),
+  });
+  if (!res.ok) throw new Error(`Export failed (${res.status})`);
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${title.replace(/[^\w -]/g, "").trim().replace(/\s+/g, "_") || "report"}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }

@@ -173,3 +173,10 @@ def test_docx_export():
     for s in ("Test Report", "Executive summary", "1. ABHA IDs created", "2. ABHA creation trend",
               "3. Facilities by ownership", "Analysis text.", "2,91,30,393"):
         assert s in text, s
+
+
+def test_daily_trend_has_no_first_to_last_change():
+    m = BY_ID["abha_trend"]
+    rows = [{"period": f"0{i} Jun 2026", "value": v} for i, v in enumerate([10, 20, 5], 1)]
+    f = F.trend_facts(m, rows, date(2026, 6, 1), date(2026, 6, 4), "day", {"data_from": "2026-01-01", "data_to": "2026-07-10"})
+    assert "change_first_to_last_full" not in f

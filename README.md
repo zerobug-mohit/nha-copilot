@@ -127,7 +127,7 @@ For a **production build** (self-hosting), copy `.env.example` to `.env`, set
 | `/chat/stream/session/{id}` | GET | graph session history + pending pause |
 | `/chat/message` | POST | original single-prompt chat turn (kept for compatibility, 60/min) |
 | `/chat/session/{id}` | GET | session history |
-| `/report/weekly` | GET | weekly ABDM report payload |
+| `/reports/*` | GET/POST | Report Builder (experimental): metric catalogue, blocks, fixed weekly/monthly reports, Word/PDF export (see `docs/report-builder.md`) |
 | `/explorer` | GET | proactive insight cards |
 | `/query-log` | GET | admin only |
 | `/health` | GET | liveness |

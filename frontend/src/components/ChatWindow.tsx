@@ -20,7 +20,7 @@ import { applySuggestion, suggest } from "../lib/suggest";
 import Explorer from "./Explorer";
 import MessageBubble, { type ChatMessage, type TurnState } from "./MessageBubble";
 import { mergeStep } from "./ProgressPanel";
-import WeeklyReport from "./WeeklyReport";
+import ReportBuilder from "./reports/ReportBuilder";
 
 const SUGGESTIONS = [
   "How many facilities are registered by ownership type?",
@@ -64,7 +64,7 @@ export default function ChatWindow({
   }, [token]);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
-  const [tab, setTab] = useState<"chat" | "explorer">("chat");
+  const [tab, setTab] = useState<Tab>("chat");
   const endRef = useRef<HTMLDivElement>(null);
   // Speech-to-text still needs one language hint; auto-pick from the browser
   // locale (Hindi locale -> hi-IN, otherwise Indian English which also handles
@@ -253,9 +253,6 @@ export default function ChatWindow({
           </div>
           <TabSwitch tab={tab} onChange={setTab} className="mx-auto hidden md:flex" />
           <div className="ml-auto flex items-center gap-2.5 md:ml-0">
-            <div className="hidden sm:block">
-              <WeeklyReport token={token} />
-            </div>
             <span className="hidden rounded-full bg-surface-alt px-3 py-1 text-[12.5px] text-ink-muted lg:inline">
               {username} · {ROLE_LABEL[role] ?? role}
             </span>
@@ -285,9 +282,6 @@ export default function ChatWindow({
                     <div className="px-3 py-2 text-[12.5px] text-ink-muted">
                       {username} · {ROLE_LABEL[role] ?? role}
                     </div>
-                    <div className="px-1.5 py-1">
-                      <WeeklyReport token={token} />
-                    </div>
                     <button
                       onClick={onLogout}
                       className="w-full rounded-md px-3 py-2 text-left text-[13.5px] font-medium text-brand hover:bg-surface-alt"
@@ -305,7 +299,11 @@ export default function ChatWindow({
         </div>
       </header>
 
-      {tab === "explorer" ? (
+      {tab === "reports" ? (
+        <div className="min-h-0 flex-1">
+          <ReportBuilder token={token} username={username} />
+        </div>
+      ) : tab === "explorer" ? (
         <div className="flex-1 overflow-y-auto">
           <Explorer
             token={token}
@@ -450,14 +448,16 @@ export default function ChatWindow({
 
 
 /** "Chat with Data / Data Explorer" as a segmented control. */
+type Tab = "chat" | "explorer" | "reports";
+
 function TabSwitch({
   tab,
   onChange,
   className = "",
   stretch = false,
 }: {
-  tab: "chat" | "explorer";
-  onChange: (t: "chat" | "explorer") => void;
+  tab: Tab;
+  onChange: (t: Tab) => void;
   className?: string;
   stretch?: boolean;
 }) {
@@ -466,6 +466,7 @@ function TabSwitch({
       {([
         { key: "chat", label: "Chat with Data" },
         { key: "explorer", label: "Data Explorer" },
+        { key: "reports", label: "Report Builder" },
       ] as const).map((t) => (
         <button
           key={t.key}

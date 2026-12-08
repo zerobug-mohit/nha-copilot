@@ -1,7 +1,9 @@
 # Report Builder (experimental)
 
-Status: **in development on `feature/report-builder`**, not merged into main.
-It replaces the current Weekly report once it is proven.
+Status: **Phase 1 built on `feature/report-builder`** (not merged into main):
+catalogue, blocks with facts and checked analysis, the builder UI, fixed
+weekly / monthly reports, Word and PDF export. The old Weekly report is
+removed on this branch. Phase 2 (Build a metric) is next.
 
 ## What it is
 
@@ -58,9 +60,15 @@ ABDM data:
 6. **Coverage notes.** Tables start on different dates (for example Scan &
    Share and record linking start in April 2026; Scan & Pay goes back to 2024).
    A block whose period is only partly covered says so.
-7. **Guardrails unchanged.** Every query passes the validator (read-only, only
+7. **Missing days.** Bounds alone miss gaps inside the data (for example Scan
+   & Share has data for only 24 of May 2026's 31 days, which turned a modest
+   change into "+33%"). Comparisons check the days with data in both periods,
+   counted all-India; if either has gaps the comparison is marked
+   approximate, the analysis says so, and the executive summary is given no
+   change figures for that block at all.
+8. **Guardrails unchanged.** Every query passes the validator (read-only, only
    ABDM tables, no SELECT *), the role check, and the row caps.
-8. **Tested definitions.** Every catalogue metric is tested on live data against
+9. **Tested definitions.** Every catalogue metric is tested on live data against
    an independently written reference query (the chat evals' gold queries
    where they exist).
 
@@ -173,6 +181,25 @@ always reflects the data, never stale numbers from the browser.
 Analyses are cached by the block's facts, so reopening or exporting a report
 does not call the model again. On a GPU server (vLLM) several block analyses
 run at once; on a laptop they run one after another.
+
+## What was verified (Phase 1)
+
+- All 32 metrics pass the validator and role check and run on live data,
+  all-India and for a state.
+- Every breakdown adds up exactly to its total (all-India and Bihar, including
+  Bihar's 38 districts); state names come from a left join so unmapped codes are
+  kept, labelled by code.
+- Seven values match the chat evals' gold queries exactly (Bihar ABHA
+  45,91,910; Government facilities 45,300; doctors 1,13,005; active links
+  1,85,621; pharmacies 44,133; pending Scan & Pay 1,520; prescriptions in
+  Andhra Pradesh 5,826).
+- A 17-block monthly report exports to PDF (10 pages) and Word with logos,
+  summary, charts, tables, explainers, analyses and notes; on the laptop's
+  Gemma E4B the first export takes about 4.5 minutes (one model call per
+  block), later ones seconds (cached).
+- Facts were renamed after a test showed the model misreading a count of
+  categories as a count of facilities; trend peaks ignore partial periods; and
+  daily trends get no first-to-last comparison.
 
 ## Phases
 

@@ -23,7 +23,6 @@ from app.meta.router import router as meta_router
 from app.query_log.router import router as query_log_router
 from app.rate_limit import limiter
 from app.explorer.router import router as explorer_router
-from app.report.router import router as report_router
 from app.reports.router import router as reports_router
 
 logging.basicConfig(level=logging.INFO)
@@ -48,7 +47,6 @@ app.include_router(auth_router)
 app.include_router(chat_router)
 app.include_router(chat_stream_router)
 app.include_router(query_log_router)
-app.include_router(report_router)
 app.include_router(reports_router)
 app.include_router(explorer_router)
 app.include_router(meta_router)
